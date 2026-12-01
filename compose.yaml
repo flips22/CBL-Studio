@@ -1,0 +1,41 @@
+# docker compose up -d     then open http://localhost:8080 (or http://<this computer>:8080)
+#
+# Put localcv.db in ./data and set CBLSTUDIO_PASSWORD (in a .env file next to this one)
+# before the first start. The config (./data/cblstudio.toml),
+# indexes, learned.db and exported lists are created there too.
+
+services:
+  cblstudio:
+    build: .
+    image: cblstudio
+    container_name: cblstudio
+    restart: unless-stopped
+    ports:
+      # Other devices on your network can open it, so it asks for CBLSTUDIO_PASSWORD
+      # (and won't start without one). For this computer only, use "127.0.0.1:8080:8080"
+      # and, if you'd rather not have a password then, CBLSTUDIO_NO_PASSWORD=1.
+      - "8080:8080"
+    volumes:
+      # Everything you keep: localcv.db, the indexes, learned.db, the config, exports.
+      - ./data:/data
+      # Optional, uncomment and change the left side to map more folders:
+      # Exported .cbl files straight into your library's reading-lists folder (Kavita,
+      # Komga, Mylar):
+      # - /path/to/comics/ReadingLists:/data/output
+      # A clone of CBL-ReadingLists, for "docker compose run --rm cblstudio seed /data/CBL-ReadingLists":
+      # - /path/to/CBL-ReadingLists:/data/CBL-ReadingLists:ro
+      # A localcv.db kept elsewhere (the indexes are still written to ./data):
+      # - /path/to/localcv.db:/data/localcv.db
+    environment:
+      # The password asked for before any page opens. Changing it signs everyone out.
+      CBLSTUDIO_PASSWORD: ${CBLSTUDIO_PASSWORD:-}
+      CBLSTUDIO_NO_PASSWORD: ${CBLSTUDIO_NO_PASSWORD:-}
+      # Sharing lists to CBL-ReadingLists (a classic token with the public_repo scope).
+      GITHUB_TOKEN: ${GITHUB_TOKEN:-}
+      # Mylar, for Check Mylar, Year and Week in Review, People and Characters. "localhost" inside the container is
+      # the container itself, so use host.docker.internal for a Mylar on this machine,
+      # or the service name if Mylar runs in the same compose file.
+      CBLSTUDIO_MYLAR_URL: ${CBLSTUDIO_MYLAR_URL:-}
+      CBLSTUDIO_MYLAR_API_KEY: ${CBLSTUDIO_MYLAR_API_KEY:-}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"

@@ -1,0 +1,25 @@
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+*.egg-info/
+dist/
+build/
+
+# Local settings and data (can be large or private)
+cblstudio.toml
+data/
+output/
+*.db
+*.db-journal
+.nicegui/
+
+# Secrets for Docker (password, GitHub token, Mylar key)
+.env
+
+# Your own files: comparisons with the old tool, and saved third-party pages used for testing
+oldtool/
+sample/
+
+# The original design mockup (not used by the app)
+cbl-studio-concept.html

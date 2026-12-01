@@ -1,0 +1,103 @@
+"""Saved edits to a list: deleted and added rows come back when it's matched again."""
+
+from cblstudio.core.listedits import TOP, apply_edits, find_row, list_key, row_id
+from cblstudio.core.models import ParsedList
+from cblstudio.core.parsers import parse_text
+from cblstudio.core.replace import replacement_lines
+
+TEXT = "Fantastic Four (2023) #28\nFantastic Four (2023) #29\nFantastic Four (2023) #28\nFantastic Four (2023) #30"
+
+
+def _pl(text=TEXT, title="Doom Saga"):
+    return parse_text(text, title=title).lists[0]
+
+
+def _added(matcher):
+    return lambda text: matcher.match_list(
+        ParsedList("added", lines=replacement_lines(text, note="added")), (2025, 2026))
+
+
+def test_list_key_by_address_or_by_issues():
+    pl = _pl()
+    assert list_key("https://Marvelguides.com/x/", pl) == list_key("https://marvelguides.com/x#top", pl)
+    assert list_key("https://marvelguides.com/x", pl) != list_key("https://marvelguides.com/y", pl)
+    # Pasted lists with the same title but different issues don't share edits.
+    assert list_key("text", pl) == list_key("text", _pl())
+    assert list_key("text", pl) != list_key("text", _pl(TEXT + "\nFantastic Four (2023) #31"))
+    assert list_key("text", pl) != list_key("text", _pl(title="Other"))
+
+
+def test_row_ids_tell_repeated_issues_apart(matcher):
+    lm = matcher.match_list(_pl(), (2025, 2026))
+    ids = [row_id(lm, i) for i in range(len(lm.rows))]
+    assert ids[0] != ids[2] and ids[0].endswith("|28|0") and ids[2].endswith("|28|1")
+    assert [find_row(lm, rid) for rid in ids] == [0, 1, 2, 3]
+    assert find_row(lm, "nothing|0|1|0") is None
+
+
+def test_saved_edits_replay_on_a_fresh_match(matcher, learned):
+    pl = _pl()
+    key = list_key("text", pl)
+    lm = matcher.match_list(pl, (2025, 2026))
+
+    # Edits as the app saves them: delete the second #28, add after #29, add at the top.
+    learned.add_list_edit(key, "delete", row_id(lm, 2), list_name=lm.title)
+    learned.add_list_edit(key, "add", row_id(lm, 1), "One World Under Doom #1 - #2")
+    learned.add_list_edit(key, "add", TOP, "One World Under Doom #3")
+    # Deleting and bringing back a row cancels out instead of piling up.
+    learned.add_list_edit(key, "delete", row_id(lm, 3))
+    learned.add_list_edit(key, "restore", row_id(lm, 3))
+    assert [k for k, _, _ in learned.list_edits(key)] == ["delete", "add", "add"]
+
+    fresh = matcher.match_list(_pl(), (2025, 2026))
+    applied, skipped = apply_edits(fresh, learned.list_edits(key), _added(matcher))
+    assert (applied, skipped) == (3, 0)
+    assert [(r.entry.number, r.deleted, r.entry.note) for r in fresh.rows] == [
+        ("3", False, "added"), ("28", False, ""), ("29", False, ""), ("1", False, "added"),
+        ("2", False, "added"), ("28", True, ""), ("30", False, "")]
+    assert [b.number for b in fresh.to_reading_list().books] == ["3", "28", "29", "1", "2", "30"]
+
+    assert learned.forget_list_edits(key) == 3
+    assert learned.list_edits(key) == []
+
+
+def test_edits_whose_rows_are_gone_are_skipped(matcher, learned):
+    key = "text:x|"
+    learned.add_list_edit(key, "delete", "fantastic four|2023|99|0")
+    learned.add_list_edit(key, "add", "fantastic four|2023|99|0", "One World Under Doom #1")
+    lm = matcher.match_list(_pl(), (2025, 2026))
+    assert apply_edits(lm, learned.list_edits(key), _added(matcher)) == (0, 2)
+    assert len(lm.rows) == 4 and not any(r.deleted for r in lm.rows)
+
+
+def test_learned_db_upgrade_keeps_old_files_working(tmp_path):
+    import sqlite3
+
+    from cblstudio.core.learned import LearnedDB
+
+    path = tmp_path / "old.db"
+    with sqlite3.connect(path) as db:  # a learned.db from before list edits existed
+        db.execute("CREATE TABLE alias(norm TEXT, year INTEGER, volume_id INTEGER, cv_name TEXT, "
+                   "start_year INTEGER, source TEXT)")
+    db.close()
+    learned = LearnedDB(path)
+    learned.add_list_edit("k", "delete", "a|0|1|0")
+    assert learned.list_edits("k") == [("delete", "a|0|1|0", "")]
+    learned.close()
+
+
+def test_saved_sort_replays_and_collapses(matcher, learned):
+    from cblstudio.core.listedits import apply_edits
+
+    key = "k"
+    learned.add_list_edit(key, "sort", "", "cover")
+    learned.add_list_edit(key, "sort", "", "publish")  # replaces the cover sort
+    assert learned.list_edits(key) == [("sort", "", "publish")]
+    learned.add_list_edit(key, "sort", "", "list")  # back to the list's order: nothing to keep
+    assert learned.list_edits(key) == []
+    learned.add_list_edit(key, "sort", "", "list")
+    assert learned.list_edits(key) == []
+
+    lm = matcher.match_list(parse_text("Fantastic Four (2023) #30\nFantastic Four (2023) #28").lists[0], (2025, 2026))
+    assert apply_edits(lm, [("sort", "", "cover")], lambda t: None) == (1, 0)
+    assert [r.entry.number for r in lm.rows] == ["28", "30"]

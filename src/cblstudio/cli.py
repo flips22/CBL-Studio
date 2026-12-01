@@ -1,0 +1,252 @@
+"""Command line: cblstudio index | seed | import | benchmark | gui"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import re
+import sys
+from pathlib import Path
+
+from .config import Settings, load_settings
+
+
+def _years(s: str | None) -> tuple[int, int] | None:
+    if not s:
+        return None
+    m = re.fullmatch(r"\s*(\d{4})\s*(?:-\s*(\d{4}))?\s*", s)
+    if not m:
+        raise argparse.ArgumentTypeError("use YYYY or YYYY-YYYY, for example 2025-2026")
+    a = int(m.group(1))
+    return a, int(m.group(2) or a)
+
+
+def _read_stdin() -> str:
+    """Piped text, decoded as UTF-8 (Windows would otherwise mangle en dashes)."""
+    data = sys.stdin.buffer.read()
+    try:
+        return data.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        return data.decode(sys.stdin.encoding or "cp1252", errors="replace")
+
+
+def _open_cv(settings: Settings):
+    from .core.localcv import LocalCV
+
+    if not settings.localcv_path:
+        sys.exit("Set localcv_path in cblstudio.toml (copy cblstudio.example.toml) or pass --localcv.")
+    cv = LocalCV(settings.localcv_path, settings.resolved_index_path)
+    if cv.index_is_stale():
+        print("Note: the search index is missing or doesn't match localcv.db (it changed since). Run `cblstudio index`.")
+    return cv
+
+
+def cmd_index(args, settings: Settings) -> None:
+    from .core.localcv import LocalCV
+
+    if not settings.localcv_path:
+        sys.exit("Set localcv_path in cblstudio.toml (copy cblstudio.example.toml) or pass --localcv.")
+    cv = LocalCV(settings.localcv_path, settings.resolved_index_path)
+    if not args.no_issue_index and not cv.has_issue_index():
+        print("Adding an index on cv_issue(volume_id) in localcv.db ...")
+        cv.add_issue_index()
+    print(f"Building {cv.index_path} ...")
+    n = cv.build_index(progress=lambda c: print(f"  {c:,} volumes", end="\r"))
+    print(f"\nIndexed {n:,} volumes. Full-text search: {'yes' if cv.has_fts else 'no (using LIKE)'}")
+    if not args.no_credits:
+        from .core.credits import build_credits, credits_path
+
+        print(f"Building {credits_path(cv)} (the People and Characters tabs) ...")
+        chars, people = build_credits(cv, progress=lambda d, t: print(f"  {d:,} of {t:,} issues", end="\r"))
+        print(f"\nIndexed credits for {chars:,} characters and {people:,} people.")
+    cv.close()
+
+
+def cmd_seed(args, settings: Settings) -> None:
+    from .core.learned import LearnedDB
+
+    learned = LearnedDB(settings.learned_path)
+    files, added = learned.seed_from_folder(Path(args.cbl_dir), progress=lambda n, p: print(f"  {n} files", end="\r"))
+    aliases, sources = learned.count()
+    print(f"\nRead {files} CBL files, added {added:,} matches. Learned DB now has {aliases:,} matches from {sources} sources.")
+    learned.close()
+
+
+def cmd_import(args, settings: Settings) -> None:
+    from .core.cbl import safe_filename
+    from .core.export import export_cbl, export_xlsx
+    from .core.learned import LearnedDB
+    from .core.matcher import Matcher
+    from .core.parsers import parse_html, parse_text, parse_url
+    from .core.naming import DEFAULT_TEMPLATE, default_name
+    from .core.validate import check_list
+
+    if args.url:
+        result = parse_url(args.url)
+    elif args.html:
+        result = parse_html(Path(args.html).read_text(encoding="utf-8", errors="replace"))
+    else:
+        text = Path(args.text).read_text(encoding="utf-8") if args.text != "-" else _read_stdin()
+        result = parse_text(text, title=Path(args.text).stem if args.text != "-" else "Reading List")
+
+    print(f"{result.title}: {len(result.lists)} list(s)")
+    for pl in result.lists:
+        skipped = sum(1 for l in pl.lines if l.kind == "skipped")
+        note = "  (extra reading: left out, use --include-optional)" if pl.optional and not args.include_optional else ""
+        print(f"  Part {pl.part or '-'}: {pl.title}  {pl.issue_count} issues, {skipped} lines skipped{note}")
+    years = args.years or result.year_range
+    if years and not args.years:
+        print(f"Year range {years[0]}-{years[1]} taken from the page")
+    if args.parse_only:
+        return
+
+    args.name = args.name or DEFAULT_TEMPLATE
+    cv = _open_cv(settings)
+    learned = LearnedDB(settings.learned_path)
+    matcher = Matcher(cv, learned, settings.matching)
+    out_dir = Path(args.out or settings.output_dir)
+    sheets = []
+    for pl in result.lists:
+        if pl.optional and not args.include_optional:
+            continue
+        from .core.replace import apply_replacements
+        lm = matcher.match_list(apply_replacements(pl, learned), years)  # remembered TPB swaps first
+        c = lm.counts()
+        name = default_name(lm, args.name, source=result.source, year_range=years, era=args.era or "",
+                            group=result.title, sites=settings.sites, site=result.site)
+        print(f"  {name}: {c['ok']} matched, {c['review']} to review, {c['miss']} unmatched")
+        rep = check_list(lm)
+        sheets.append((name, lm, rep))
+        print(f"    checks: writes {rep.will_write} of {rep.rows} issues"
+              + (f", {rep.duplicates_removed} duplicate(s) removed" if rep.duplicates_removed else ""))
+        for kind in ("time_jump", "collected", "duplicate"):
+            for prob in [p for p in rep.problems if p.kind == kind][:5]:
+                print(f"      row {prob.row + 1}: {prob.message}")
+        if c["miss"] == 0 or args.force:
+            path = export_cbl(lm, out_dir, name)
+            print(f"    wrote {path}")
+    if args.xlsx or any(lm.counts()["miss"] for _, lm, _ in sheets):
+        path = export_xlsx(sheets, out_dir / f"{safe_filename(result.title)}.xlsx")
+        print(f"Review sheet: {path}")
+    cv.close()
+    learned.close()
+
+
+def cmd_forget(args, settings: Settings) -> None:
+    from .core.learned import LearnedDB
+
+    learned = LearnedDB(settings.learned_path)
+    rows = learned.find(args.name)
+    if args.volume:
+        rows = [r for r in rows if r[1] == args.volume]
+    if not rows:
+        print(f"No learned matches for \"{args.name}\".")
+    for norm, vid, cv_name, start, source in rows:
+        print(f"  {args.name!r} -> {cv_name} ({start}) volume {vid}   from {source}")
+    if rows and args.yes:
+        n = learned.forget(args.name, args.volume)
+        print(f"Removed {n} learned match(es).")
+    elif rows:
+        print("Nothing removed yet. Add --yes to remove these (add --volume ID to remove just one).")
+    learned.close()
+
+
+def cmd_benchmark(args, settings: Settings) -> None:
+    from .core import benchmark
+    from .core.learned import LearnedDB
+    from .core.matcher import Matcher
+
+    cv = _open_cv(settings)
+    learned = None if args.no_learned else LearnedDB(settings.learned_path)
+    matcher = Matcher(cv, learned, settings.matching)
+    res = benchmark.run(Path(args.cbl_dir), matcher, with_years=not args.no_years, holdout=not args.no_holdout,
+                        limit=args.limit, progress=lambda n, p: print(f"  {n}: {p.name[:70]:<70}", end="\r"))
+    print("\n" + res.summary())
+    out = benchmark.write_mistakes(res, Path(args.report))
+    print(f"Mistakes written to {out}")
+
+
+def cmd_gui(args, settings: Settings) -> None:
+    from .core.auth import refuse_reason
+
+    password = "" if args.native else settings.password  # the desktop window is this computer only
+    allow_open = args.no_password or os.environ.get("CBLSTUDIO_NO_PASSWORD", "").strip().lower() in ("1", "true", "yes")
+    if (why := refuse_reason("127.0.0.1" if args.native else args.host, password, allow_open)):
+        sys.exit(why)
+    if password and allow_open:
+        print("A password is set, so it's still asked for (--no-password only allows starting without one).")
+    from .gui.app import run
+
+    run(settings, native=args.native, host=args.host, port=args.port, show=not args.no_browser, password=password)
+
+
+def main(argv: list[str] | None = None) -> None:
+    ap = argparse.ArgumentParser(prog="cblstudio", description="Build .cbl reading lists matched to ComicVine.")
+    ap.add_argument("--config", type=Path, help="path to cblstudio.toml")
+    ap.add_argument("--localcv", type=Path, help="path to localcv.db (overrides the config)")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    p = sub.add_parser("index", help="build the volume search index (run after refreshing localcv.db)")
+    p.add_argument("--no-issue-index", action="store_true", help="don't add the cv_issue(volume_id) index")
+    p.add_argument("--no-credits", action="store_true",
+                   help="skip the credits index used by the People and Characters tabs")
+    p.set_defaults(func=cmd_index)
+
+    p = sub.add_parser("seed", help="learn matches from a folder of verified .cbl files")
+    p.add_argument("cbl_dir", help="e.g. your clone of CBL-ReadingLists")
+    p.set_defaults(func=cmd_seed)
+
+    p = sub.add_parser("import", help="parse a page or text, match it, and write CBLs")
+    src = p.add_mutually_exclusive_group(required=True)
+    src.add_argument("--url")
+    src.add_argument("--html", help="a saved HTML page")
+    src.add_argument("--text", help="a text file, or - for stdin")
+    p.add_argument("--years", type=_years, help="year range of the event, e.g. 2025-2026")
+    p.add_argument("--era", help="value for {era} in --name")
+    p.add_argument("--name", default=None,
+                   help='file name template; fields {publisher} {years} {part} {title} {site} {era} {group}. '
+                        'Default: "[{publisher}] {years} Part {part} {title} ({site})"')
+    p.add_argument("--out", help="output folder (default from config)")
+    p.add_argument("--xlsx", action="store_true", help="always write the .xlsx review sheet")
+    p.add_argument("--force", action="store_true", help="write CBLs even with unmatched issues")
+    p.add_argument("--parse-only", action="store_true", help="only show how the source was split")
+    p.add_argument("--include-optional", action="store_true",
+                   help="also match background / after / collected-edition sections")
+    p.set_defaults(func=cmd_import)
+
+    p = sub.add_parser("forget", help="show or remove learned matches for a series name")
+    p.add_argument("name", help='series name as pasted, e.g. "Hulk"')
+    p.add_argument("--volume", type=int, help="only the match to this ComicVine volume ID")
+    p.add_argument("--yes", action="store_true", help="remove them (otherwise just list them)")
+    p.set_defaults(func=cmd_forget)
+
+    p = sub.add_parser("benchmark", help="measure accuracy against verified .cbl files")
+    p.add_argument("cbl_dir")
+    p.add_argument("--limit", type=int, help="only the first N files")
+    p.add_argument("--no-years", action="store_true", help="leave start years out of the pasted text (harder)")
+    p.add_argument("--no-holdout", action="store_true", help="let each list use its own learned matches")
+    p.add_argument("--no-learned", action="store_true", help="ignore learned matches entirely")
+    p.add_argument("--report", default="output/benchmark-mistakes.csv")
+    p.set_defaults(func=cmd_benchmark)
+
+    p = sub.add_parser("gui", help="open the app")
+    p.add_argument("--native", action="store_true", help="open in a desktop window instead of the browser")
+    p.add_argument("--host", default="127.0.0.1",
+                   help="address to listen on; 127.0.0.1 is this computer only, 0.0.0.0 is every network "
+                        "(the Docker image uses that, inside the container)")
+    p.add_argument("--port", type=int, default=8080)
+    p.add_argument("--no-browser", action="store_true", help="don't open a browser tab on start")
+    p.add_argument("--no-password", action="store_true",
+                   help="allow listening on the network without a password (set one with CBLSTUDIO_PASSWORD "
+                        "or [gui] password instead)")
+    p.set_defaults(func=cmd_gui)
+
+    args = ap.parse_args(argv)
+    settings = load_settings(args.config)
+    if args.localcv:
+        settings.localcv_path = args.localcv
+    args.func(args, settings)
+
+
+if __name__ == "__main__":
+    main()

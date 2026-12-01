@@ -1,0 +1,59 @@
+# Copy this file to cblstudio.toml and edit the paths.
+# Relative paths are resolved from the folder that holds this file.
+
+# The ComicVine dump. CBL Studio only reads it, except that `cblstudio index`
+# adds one index on cv_issue(volume_id) to speed up issue lookups.
+localcv_path = "data/localcv.db"
+
+# Search index built by `cblstudio index`. Rebuild it after refreshing localcv.db.
+# Defaults to cblstudio-index.db next to localcv.db.
+# index_path = "data/cblstudio-index.db"
+
+# Your learned matches: seeded from CBL-ReadingLists and every fix you confirm.
+# Kept separate from localcv.db so a refresh never wipes it.
+learned_path = "data/learned.db"
+
+# Where exported .cbl and .xlsx files go.
+output_dir = "output"
+
+[matching]
+# Volumes from these publishers are never suggested (mostly foreign reprints).
+publisher_blacklist = [
+    "Panini Comics", "Editorial Televisa", "Planeta DeAgostini", "Unknown", "Urban Comics",
+    "Dino Comics", "Ediciones Zinco", "Abril", "Panini Verlag", "Panini España", "Panini France",
+    "Panini Brasil", "Egmont Polska", "ECC Ediciones", "RW Edizioni", "Titan Comics", "Dargaud",
+    "Federal", "Marvel UK/Panini UK", "Grupo Editorial Vid", "JuniorPress BV", "Pocket Books",
+    "Caliber Comics", "Newton Comics", "Atlas Publishing", "Heroic Publishing", "TM-Semic",
+]
+# Small score bonus when several volumes compete.
+publisher_preferred = ["Marvel", "DC Comics", "Vertigo"]
+# Volume IDs that are never suggested.
+series_blacklist = [137835, 147775, 89852, 96070, 78862, 58231, 50923]
+
+[sites]
+# Short names used at the end of list file names, e.g. "(MG)". Built in:
+# marvelguides.com = MG, leagueofcomicgeeks.com = LoCG, comicbookreadingorders.com = CBRO,
+# cmro.travis-starnes.com = CMRO, comicbookherald.com = CBH, howtolovecomics.com = HTLC,
+# comicbooktreasury.com = CBT, marvel.com = Marvel.com. Add or override here:
+# "example.com" = "EX"
+
+[gui]
+# A password asked for before any page opens. Needed when the app is reachable from
+# other devices (gui --host 0.0.0.0, or Docker); it won't start that way without one.
+# Setting CBLSTUDIO_PASSWORD in the environment works too and keeps it out of this file.
+# password = "choose something"
+
+[mylar]
+# Year in Review compares every volume with your Mylar and can add missing ones.
+# Leave these empty to use Year in Review without Mylar.
+# url = "http://mylar:8090/"
+# api_key = "your Mylar API key"
+# (or set CBLSTUDIO_MYLAR_URL and CBLSTUDIO_MYLAR_API_KEY, which win over these)
+
+[github]
+# Share lists as pull requests to the CBL-ReadingLists repository, from your own fork.
+# Needs a GitHub token that can fork and open pull requests: a classic personal access
+# token with the "public_repo" scope (github.com/settings/tokens). Setting GITHUB_TOKEN
+# in the environment works too and keeps it out of this file.
+# token = "ghp_..."
+# repo = "DieselTech/CBL-ReadingLists"
