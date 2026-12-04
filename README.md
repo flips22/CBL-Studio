@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="docs/logo.svg" width="160" alt="CBL Studio logo: a comic speech balloon holding a checked reading list">
+</p>
+
 # CBL Studio
 
 Build comic book reading lists (`.cbl`) from a reading-order web page, pasted
@@ -9,6 +13,25 @@ requests.
 
 This is the successor to the `CBLgenerator-localCV.py` / `textToReadingList.py`
 workflow in [mylar-league](https://github.com/flips22/mylar-league).
+
+It's a point-and-click app that runs in your browser (or in its own window), on
+your computer or in Docker; a command line is there too, but you don't need it.
+
+## Screenshots
+
+A Marvel Guides page matched, with the timeline chart and each issue's status in
+Mylar:
+
+![A matched reading list with its timeline chart and Mylar statuses](docs/screenshots/matched-list.png)
+
+| | |
+| --- | --- |
+| ![The review window with candidate volumes](docs/screenshots/review-window.png) | ![Year in Review: volumes per year compared with Mylar](docs/screenshots/year-in-review.png) |
+| **Review:** the rows around it, other volumes to pick, a different issue number, or the issues a TPB collects | **Year in Review:** every volume from the years and publishers you pick, against your Mylar |
+| ![Week in Review: one week's releases and their Mylar status](docs/screenshots/week-in-review.png) | ![People: a creator's issues by year](docs/screenshots/people.png) |
+| **Week in Review:** one week's releases by store date, with what you have and what you don't | **People and Characters:** a creator's or character's issues by year, exportable as a CBL |
+| ![Saved lists: progress, exports and pull requests](docs/screenshots/saved-lists.png) | |
+| **Saved lists:** every list's progress, export and pull request, to pick up again | |
 
 ## Setup
 
