@@ -39,6 +39,9 @@ class Settings:
     github_repo: str = SHARE_REPO
     github_api: str = "https://api.github.com"
     password: str = ""  # [gui] password / CBLSTUDIO_PASSWORD: asked for before any page opens
+    # Saved copies of followed pages (events, a timeline's reading orders); 0 days = off.
+    page_cache_path: Path | None = None
+    page_cache_days: float = 14
     source: Path | None = None  # the file these settings came from
 
     @property
@@ -48,6 +51,15 @@ class Settings:
         if self.localcv_path:
             return self.localcv_path.with_name("cblstudio-index.db")
         return None
+
+    @property
+    def resolved_page_cache_path(self) -> Path:
+        return self.page_cache_path or self.learned_path.with_name("cblstudio-pages.db")
+
+    def page_cache(self):
+        from .core.pagecache import PageCache
+
+        return PageCache(self.resolved_page_cache_path, self.page_cache_days)
 
 
 def find_config(start: Path | None = None) -> Path | None:
@@ -100,6 +112,8 @@ def load_settings(path: Path | None = None) -> Settings:
         github_repo=str(gh.get("repo", "") or SHARE_REPO),
         github_api=str(gh.get("api_url", "") or "https://api.github.com"),
         password=str(raw.get("gui", {}).get("password", "")),
+        page_cache_path=p("page_cache_path"),
+        page_cache_days=float(raw.get("page_cache_days", 14)),
         source=path,
     ))
 

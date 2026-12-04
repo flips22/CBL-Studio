@@ -377,3 +377,62 @@ def test_merge_lists_and_merge_again():
     assert apply_merges(again, [{"title": "Doom", "lists": [["1", "Prelude"], ["3", "After"]]}]) == 1
     assert [pl.title for pl in again.lists] == ["Doom", "Main"]
     assert apply_merges(parse_text(text), [{"title": "X", "lists": [["9", "Gone"], ["1", "Prelude"]]}]) == 0
+
+
+def _readingorders_page(entries: list[dict], title: str) -> str:
+    """A Reading Orders page as the site sends it: the data streamed in Next.js scripts."""
+    import json
+
+    data = json.dumps({"event": {"title": title}, "issues": entries})
+    payload = f'5:["$","div",null,{data}]\n'
+    half = len(payload) // 2  # the site splits its data over several scripts
+    scripts = "".join(f"<script>self.__next_f.push({json.dumps([1, part])})</script>"
+                      for part in (payload[:half], payload[half:]))
+    return (f"<html><head><title>{title} Reading Order | Reading Orders</title></head>"
+            f"<body><div>All Issues (4)</div>{scripts}</body></html>")
+
+
+def _ro_issue(order: int, title: str, date: str, contents: str = "", kind: str = "essential") -> dict:
+    return {"id": 100 + order, "event_id": 1, "issue_id": 200 + order, "type_id": 1, "order": order,
+            "issues": {"id": 200 + order, "date": date, "title": title,
+                       "collection": {"title": "A book", "contents": contents} if contents else None},
+            "type": {"id": 1, "name": kind}}
+
+
+def test_readingorders_page_reads_embedded_issues():
+    ff = "Dark Reign: Fantastic Four (2009) #1-5; Fantastic Four (1998) #570-588, #605.1"
+    shield = "S.H.I.E.L.D. (2011) #1-4; S.H.I.E.L.D. by Hickman & Weaver (2018) #5-6"
+    html = _readingorders_page([
+        _ro_issue(3, "Fantastic Four #605.1", "2012-04-11", ff),
+        _ro_issue(1, "Dark Reign: New Nation #1", "2008-12-17"),
+        _ro_issue(2, "Fantastic Four #570", "2009-09-02", ff),
+        _ro_issue(4, "S.H.I.E.L.D. Volume 2: #5", "2018-05-23", shield),
+        _ro_issue(5, "Astonishing Tales #1", "2009-02-04", "material from Astonishing Tales: Mojoworld (2008) #1-6"),
+        _ro_issue(6, "S.H.I.E.L.D. Volume 2: #∞", "2018-07-25", shield),
+        _ro_issue(7, "Batman: The Man Who Laughs", "2005-02-09", "Batman: The Man Who Laughs (2005) #1"),
+    ],"Hickman's Secret Warriors/Fantastic Four (2009-2012)")
+    result = parse_html(html, url="https://www.readingorders.com/reading-orders/x?timeline=9")
+    assert result.site == "RO"
+    assert result.title == "Hickman's Secret Warriors/Fantastic Four"
+    assert result.year_range == (2009, 2012)  # from the title, not the issues' 2008-2018
+    lines = result.lists[0].lines
+    issues = [l for l in lines if l.kind == "issue"]
+    assert [l.text for l in issues] == [
+        "Dark Reign: New Nation #1",  # in page order, not the data's order
+        "Fantastic Four (1998) #570",  # start year from the collected edition's contents
+        "Fantastic Four (1998) #605.1",  # "#605.1" after a comma belongs to Fantastic Four (1998)
+        "S.H.I.E.L.D. by Hickman & Weaver (2018) #5",  # the series the edition names, started that year
+        "Astonishing Tales #1",  # Mojoworld started in 2008, not the issue's 2009: left alone
+        "Batman: The Man Who Laughs (2005) #1",  # a one-shot the site lists without a number
+    ]
+    assert [l.issue_year for l in issues] == [2008, 2009, 2012, 2018, 2009, 2005]  # the release years
+    assert [(l.text, l.reason) for l in lines if l.kind == "skipped"] == [
+        ("S.H.I.E.L.D. Volume 2: #∞", "could not read issue numbers")]
+
+
+def test_next_js_page_without_reading_order_data_falls_back():
+    html = ("<html><head><title>Some page</title></head><body><ul><li>Avengers (1963) #1</li></ul>"
+            '<script>self.__next_f.push([1,"nothing useful"])</script></body></html>')
+    result = parse_html(html)
+    assert result.site != "RO"
+    assert [l.text for pl in result.lists for l in pl.lines if l.kind == "issue"] == ["Avengers (1963) #1"]

@@ -93,3 +93,69 @@ def test_events_are_added_once_even_if_asked_twice():
     assert expand_events(res, lambda u: GAUNTLET) == (0, 0, [])  # and nothing when asked again later
     froms = [l.text for l in res.lists[0].lines if l.note == "from Infinity Gauntlet"]
     assert froms == ["Infinity Gauntlet #1", "Silver Surfer Vol. 3 #50"]
+
+
+def _next_page(title: str, data: dict) -> str:
+    """A Reading Orders (Next.js) page: its data streamed in self.__next_f.push scripts."""
+    import json
+
+    payload = f'5:["$","div",null,{json.dumps(data)}]\n'
+    return (f"<html><head><title>{title} | Reading Orders</title></head><body>"
+            f"<script>self.__next_f.push({json.dumps([1, payload])})</script></body></html>")
+
+
+def _ro_event(order, title, slug, essential, optional=0):
+    return {"id": 200 + order, "title": title, "slug": slug, "event_order": order,
+            "issue_counts": {"essential": essential, "recommended": 0, "optional": optional}}
+
+
+def _ro_reading_order(title, issues):
+    return _next_page(f"{title} Reading Order", {"issues": [
+        {"id": i, "event_id": 1, "order": i, "issues": {"title": t, "date": d, "collection": None},
+         "type": {"name": "essential"}} for i, (t, d) in enumerate(issues, 1)]})
+
+
+TIMELINE = _next_page("Batman Essentials Timeline", {
+    "events": [_ro_event(2, "Batman: The Man Who Laughs", "batman-the-man-who-laughs", 1),
+               _ro_event(1, "Batman: Year One", "batman-year-one", 4)],
+    "timeline": {"id": 18, "name": "Batman Essentials", "slug": "batman-essentials"}})
+PAGES = {
+    "https://www.readingorders.com/reading-orders/batman-year-one?timeline=18": _ro_reading_order(
+        "Batman: Year One (1987)", [("Batman #404", "1987-02-01"), ("Batman #405", "1987-03-01"),
+                                    ("Batman #406", "1987-04-01"), ("Batman #407", "1987-05-01")]),
+    "https://www.readingorders.com/reading-orders/batman-the-man-who-laughs?timeline=18": _ro_reading_order(
+        "Batman: The Man Who Laughs (2005)", [("Batman: The Man Who Laughs #1", "2005-02-09")]),
+}
+
+
+def test_timeline_is_one_list_per_reading_order():
+    from cblstudio.core.parsers.events import is_timeline
+
+    res = parse_html(TIMELINE, url="https://www.readingorders.com/timeline/batman-essentials")
+    assert res.title == "Batman Essentials" and res.site == "RO" and res.year_range is None
+    assert [(pl.part, pl.title) for pl in res.lists] == [("1", "Batman: Year One"),
+                                                          ("2", "Batman: The Man Who Laughs")]
+    assert [(l.kind, l.reason, l.link) for l in event_lines(res)] == [
+        ("event", "4 issues", "https://www.readingorders.com/reading-orders/batman-year-one?timeline=18"),
+        ("event", "1 issue", "https://www.readingorders.com/reading-orders/batman-the-man-who-laughs?timeline=18")]
+    assert is_timeline(res)
+
+
+def test_following_a_timeline_fills_each_list():
+    from cblstudio.core.parsers.events import is_timeline
+
+    res = parse_html(TIMELINE, url="https://www.readingorders.com/timeline/batman-essentials")
+    fetched = []
+
+    def fetch(url):
+        fetched.append(url)
+        return PAGES[url]
+
+    events, added, problems = expand_events(res, fetch)
+    assert (events, added, problems) == (2, 5, [])
+    assert fetched == list(PAGES)  # in timeline order
+    assert [[l.text for l in pl.lines if l.kind == "issue"] for pl in res.lists] == [
+        ["Batman #404", "Batman #405", "Batman #406", "Batman #407"], ["Batman: The Man Who Laughs #1"]]
+    assert [l.issue_year for l in res.lists[0].lines if l.kind == "issue"] == [1987] * 4
+    assert res.year_range is None  # each list is named by its own years, not 1987-2005
+    assert not is_timeline(res) and not event_lines(res)

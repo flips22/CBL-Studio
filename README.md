@@ -97,6 +97,7 @@ computer):
 | `localcv.db` | the ComicVine database you supply |
 | `cblstudio-index.db`, `cblstudio-credits.db` | indexes built from it (rebuilt on request) |
 | `learned.db` | learned matches, saved list edits and Saved lists: back this up |
+| `cblstudio-pages.db` | saved copies of followed pages (timelines, events); safe to delete |
 | `cblstudio.toml` | settings, written on the first start |
 | `output/` | exported `.cbl` files and `.xlsx` review sheets |
 | `cblstudio-session.key`, `.nicegui/` | login cookie key and the light/dark setting |
@@ -161,6 +162,25 @@ year (its cover or release year), not the series' start year: it decides between
 volumes of the same name (the same year scores higher than a year off), lines with
 the same name dated years apart are matched separately ("Thanos #1 (2003)" and
 "Thanos Vol. 4 #1 (2024)"), and the year range is filled in from those years.
+Reading Orders (readingorders.com) builds its page in the browser, so the issues
+are read from the data the page carries rather than its text: every issue in order
+(Essential and Optional alike, as under "All Issues"), with its release year used
+like CBRO's. The collected edition each issue is listed in names the series' start
+year ("Fantastic Four (1998) #570-588"), which picks the right Fantastic Four, and
+the "(2009-2012)" in the page title is the year range. An issue numbered "#∞" is
+listed as skipped; bring it back with ↺ under ComicVine's name for it (for example
+"S.H.I.E.L.D.: Infinity #1"). A Reading Orders **timeline**
+(readingorders.com/timeline/..., such as Batman Essentials) lists reading orders, not
+issues: Read lists opens each one in turn (half a second apart, with a progress
+note) and makes it a list of its own, numbered in timeline order ("Part 1 Batman:
+Year One"). Match and Read lists wait until every reading order is in. Untick the
+ones you don't want before matching, or merge them into one CBL. The year range is
+left empty (and none is suggested after matching) so each list is named by its own
+years. Followed pages, here and for CBRO events, are kept for 14 days in
+`cblstudio-pages.db`, so reading the same timeline again, or reopening it from Saved
+lists, takes seconds instead of downloading every page again (`page_cache_days` in
+`cblstudio.toml`; 0 turns it off). The address you type is always downloaded fresh,
+so new reading orders still show up.
 Text a page hides from view (screen-reader labels such as "Mark ... as read") is
 ignored. Redwing is an app, so save the reading
 order page from your browser (scroll to the end first so the whole list loads)

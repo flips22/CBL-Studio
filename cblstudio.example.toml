@@ -16,6 +16,14 @@ learned_path = "data/learned.db"
 # Where exported .cbl and .xlsx files go.
 output_dir = "output"
 
+# Pages read by following links (a Reading Orders timeline's reading orders, Comic Book
+# Reading Orders events) are kept this many days, so reading the same timeline again
+# doesn't download them all again. 0 turns this off. The address you type is always
+# downloaded fresh. Defaults to cblstudio-pages.db next to learned.db; delete it to
+# start over.
+# page_cache_days = 14
+# page_cache_path = "data/cblstudio-pages.db"
+
 [matching]
 # Volumes from these publishers are never suggested (mostly foreign reprints).
 publisher_blacklist = [
@@ -34,7 +42,8 @@ series_blacklist = [137835, 147775, 89852, 96070, 78862, 58231, 50923]
 # Short names used at the end of list file names, e.g. "(MG)". Built in:
 # marvelguides.com = MG, leagueofcomicgeeks.com = LoCG, comicbookreadingorders.com = CBRO,
 # cmro.travis-starnes.com = CMRO, comicbookherald.com = CBH, howtolovecomics.com = HTLC,
-# comicbooktreasury.com = CBT, marvel.com = Marvel.com. Add or override here:
+# comicbooktreasury.com = CBT, marvel.com = Marvel.com, dc.com = DC.com,
+# readingorders.com = RO. Add or override here:
 # "example.com" = "EX"
 
 [gui]

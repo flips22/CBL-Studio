@@ -89,6 +89,18 @@ def cmd_import(args, settings: Settings) -> None:
         text = Path(args.text).read_text(encoding="utf-8") if args.text != "-" else _read_stdin()
         result = parse_text(text, title=Path(args.text).stem if args.text != "-" else "Reading List")
 
+    from .core.parsers import fetch
+    from .core.parsers.events import expand_events, is_timeline
+
+    from .core.pagecache import CachedFetch
+
+    if is_timeline(result):  # a Reading Orders timeline: only links to its reading orders
+        print(f"{result.title}: a timeline of {len(result.lists)} reading orders; reading each one")
+        pages = CachedFetch(fetch, settings.page_cache(), pause=0.5)
+        events, added, problems = expand_events(result, pages, lambda t: print("  " + t, flush=True))
+        print(f"  {pages.downloads} downloaded, {pages.hits} from saved copies")
+        for p in problems:
+            print(f"  couldn't read {p}")
     print(f"{result.title}: {len(result.lists)} list(s)")
     for pl in result.lists:
         skipped = sum(1 for l in pl.lines if l.kind == "skipped")

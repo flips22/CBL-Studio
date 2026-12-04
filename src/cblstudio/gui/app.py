@@ -42,7 +42,8 @@ from ..core.matcher import (
 )
 from ..core.models import ImportResult
 from ..core.parsers import CBLError, FetchError, parse_cbl, parse_html, parse_text, parse_url
-from ..core.parsers.events import event_lines, expand_events
+from ..core.pagecache import CachedFetch
+from ..core.parsers.events import event_lines, expand_events, is_timeline
 from ..core.parsers.web import fetch
 from ..core.savedlists import open_saved
 from ..core.mylar import HAVE as MYLAR_HAVE, ListCheck, MylarError, check_list as mylar_check_list
@@ -83,6 +84,20 @@ CSS = """
                background: #eef1f6; }
 """
 STATUS_LABEL = {OK: "Matched", REVIEW: "Review", MISS: "No match"}
+
+
+FOLLOW_PAUSE = 0.5  # seconds between event / reading-order downloads, to go easy on the site
+# Matched lists drawn open at once; with more, each is built when you open it.
+OPEN_UP_TO = 6
+
+
+def _follow_fetch(settings: Settings) -> CachedFetch:
+    """fetch() for followed links: saved copies first (see core/pagecache.py)."""
+    try:
+        cache = settings.page_cache()
+    except Exception:  # no cache is better than no reading
+        cache = None
+    return CachedFetch(fetch, cache, pause=FOLLOW_PAUSE)
 
 
 def _match_all(settings: Settings, lists: list, years, source: str = "") -> list[ListMatch]:
@@ -395,6 +410,9 @@ def run(settings: Settings, native: bool = False, host: str = "127.0.0.1", port:
             ui.notify("CBL file loaded: click Read lists")
 
         async def do_parse():
+            if state.get("adding_events"):
+                ui.notify("Still reading the linked pages; wait for it to finish", type="warning")
+                return
             try:
                 if src.value == "url":
                     if not url.value:
@@ -428,12 +446,15 @@ def run(settings: Settings, native: bool = False, host: str = "127.0.0.1", port:
             state["merges"] = []
             state["source"] = url.value.strip() if src.value == "url" else result.source
             state["include"] = {i: not pl.optional for i, pl in enumerate(result.lists)}
+            state["timeline"] = is_timeline(result)
             if result.year_range and not (y1.value and y2.value):
                 y1.value, y2.value = result.year_range
                 ui.notify(f"Year range {result.year_range[0]}-{result.year_range[1]} taken from the page")
             show_parsed(result)
             match_btn.enable()
             export_btn.disable()
+            if is_timeline(result):  # a timeline is only links: read each reading order now
+                await include_events(result)
 
         def list_head(pl) -> str:
             head = f"{'Part ' + pl.part + ' · ' if pl.part else ''}{pl.title} · {pl.issue_count} issues"
@@ -496,13 +517,18 @@ def run(settings: Settings, native: bool = False, host: str = "127.0.0.1", port:
             page_range = result.year_range
             note = ui.notification(step["text"] + "…", spinner=True, timeout=None)
             ticker = ui.timer(0.4, lambda: setattr(note, "message", step["text"] + "…"))
+            pages = _follow_fetch(settings)
+            match_btn.disable()  # the lists are still filling: matching now would match empty lists
+            read_btn.disable()
             try:
                 events, added, problems = await background.io_bound(
-                    expand_events, result, fetch, lambda t: step.__setitem__("text", t))
+                    expand_events, result, pages, lambda t: step.__setitem__("text", t))
             finally:
                 state["adding_events"] = False
                 ticker.cancel()
                 note.dismiss()
+                match_btn.enable()
+                read_btn.enable()
             if state.get("origin") is not None:
                 state["origin"]["options"] = {**state["origin"].get("options", {}), "events": True}
             state["matches"] = []
@@ -513,7 +539,9 @@ def run(settings: Settings, native: bool = False, host: str = "127.0.0.1", port:
                 y1.value, y2.value = result.year_range
             show_parsed(result)
             if not quiet or problems:
-                ui.notify(f"Added {added:,} issues from {events} event{'s' if events != 1 else ''}"
+                kind = "reading order" if state.get("timeline") else "event"
+                saved = f" ({pages.hits} from saved copies)" if pages.hits else ""
+                ui.notify(f"Added {added:,} issues from {events} {kind}{'s' if events != 1 else ''}{saved}"
                           + (f"; {len(problems)} couldn't be read: " + "; ".join(problems[:3]) if problems else "")
                           + ". Match to continue.", type="warning" if problems else "positive", multi_line=True)
 
@@ -622,6 +650,9 @@ def run(settings: Settings, native: bool = False, host: str = "127.0.0.1", port:
             if not settings.localcv_path:
                 ui.notify("Set localcv_path in cblstudio.toml first", type="negative")
                 return
+            if state.get("adding_events"):
+                ui.notify("Still reading the linked pages; Match when they're in", type="warning")
+                return
             years = None
             if y1.value and y2.value:
                 years = (int(y1.value), int(y2.value))
@@ -649,7 +680,9 @@ def run(settings: Settings, native: bool = False, host: str = "127.0.0.1", port:
             for lm in matches:
                 lm.name = names.get(lm.key, lm.name) or (lm.title if from_cbl else "")
             track(*matches)
-            if not years and (suggested := suggest_year_range(matches, [set(out_of_place(m)) for m in matches])):
+            state["opened"] = set()  # a new match starts with every list closed
+            # A timeline's lists span decades: each is named by its own years instead.
+            if not years and not state.get("timeline") and (suggested := suggest_year_range(matches, [set(out_of_place(m)) for m in matches])):
                 y1.value, y2.value = suggested
                 ui.notify(f"Suggested year range {suggested[0]}-{suggested[1]} from confident matches. "
                           "Match again to use it.")
@@ -663,11 +696,40 @@ def run(settings: Settings, native: bool = False, host: str = "127.0.0.1", port:
                           + ".", multi_line=True)
 
         def show_matches():
+            """Every matched list. A few are drawn open; with more than OPEN_UP_TO (a timeline's
+            32, say) each starts closed and its table is built when you open it: building
+            them all at once froze the browser long enough to lose the connection."""
             out.clear()
+            matches = state["matches"]
+            heads = state["heads"] = {}
+            opened = state.setdefault("opened", set())
             with out:
-                for lm in state["matches"]:
-                    with ui.column().classes("w-full gap-3") as box:
-                        list_view(lm, box)
+                if len(matches) <= OPEN_UP_TO:
+                    for lm in matches:
+                        with ui.column().classes("w-full gap-3") as box:
+                            list_view(lm, box)
+                    return
+                ui.label(f"{len(matches)} lists: open one to see and fix its matches. "
+                         "Export CBLs exports every ticked list, opened or not.").classes("text-sm text-gray-500")
+                for lm in matches:
+                    expansion = ui.expansion(list_summary(lm)).classes("w-full border rounded") \
+                        .props("header-class=text-base")
+                    with expansion:
+                        box = ui.column().classes("w-full gap-3")
+                    heads[id(box)] = (expansion, lm)
+
+                    def on_open(e, lm=lm, box=box):
+                        if e.value:
+                            opened.add(id(lm))
+                            if not box.default_slot.children:  # first time open: build it now
+                                with box:
+                                    list_view(lm, box)
+                        else:
+                            opened.discard(id(lm))
+
+                    expansion.on_value_change(on_open)
+                    if id(lm) in opened:  # drawn again (after a review, say): keep it open
+                        expansion.value = True
 
         def track(*lists: ListMatch):
             """Save these lists' progress for the Saved lists tab."""
@@ -685,6 +747,8 @@ def run(settings: Settings, native: bool = False, host: str = "127.0.0.1", port:
                 ui.run_javascript("window.__cblScrollY = window.scrollY")
             track(lm)
             box.clear()
+            if head := state.get("heads", {}).get(id(box)):
+                head[0].text = list_summary(lm)  # the closed list's counts, kept current
             with box:
                 list_view(lm, box, focus)
                 ui.timer(0.35, lambda: ui.run_javascript(
@@ -698,15 +762,19 @@ def run(settings: Settings, native: bool = False, host: str = "127.0.0.1", port:
             else:
                 show_matches()
 
+        def list_summary(lm: ListMatch, flags: dict | None = None) -> str:
+            flags = out_of_place(lm) if flags is None else flags
+            c = lm.counts()
+            gone = lm.deleted_count()
+            return (f"{'Part ' + lm.part + ' · ' if lm.part else ''}{lm.title}  ·  "
+                    f"{c[OK]} matched, {c[REVIEW]} to review, {c[MISS]} unmatched"
+                    + (f", {len(flags)} out of place" if flags else "")
+                    + (f", {gone} deleted" if gone else ""))
+
         def list_view(lm: ListMatch, box, focus: int | None = None):
             """One list: summary, timeline chart, jump buttons, and the grid, all linked."""
             flags = out_of_place(lm)
-            c = lm.counts()
-            gone = lm.deleted_count()
-            ui.label(f"{'Part ' + lm.part + ' · ' if lm.part else ''}{lm.title}  ·  "
-                     f"{c[OK]} matched, {c[REVIEW]} to review, {c[MISS]} unmatched"
-                     + (f", {len(flags)} out of place" if flags else "")
-                     + (f", {gone} deleted" if gone else "")).classes("text-lg font-semibold")
+            ui.label(list_summary(lm, flags)).classes("text-lg font-semibold")
             saved = _edit_count(settings, lm)
             if saved:
                 with ui.row().classes("items-center gap-2"):
@@ -1944,7 +2012,7 @@ def run(settings: Settings, native: bool = False, host: str = "127.0.0.1", port:
                             "Empty fields are dropped, with their brackets.")
                         tpl.on("blur", lambda: show_matches() if state["matches"] else None)
                     with ui.row().classes("items-center gap-2"):
-                        ui.button("Read lists", on_click=do_parse)
+                        read_btn = ui.button("Read lists", on_click=do_parse)
                         match_btn = ui.button("Match", on_click=do_match)
                         export_btn = ui.button("Export CBLs", on_click=do_export)
                         ui.button("Learned matches", on_click=lambda: show_learned()).props("outline")                     .tooltip("Review and delete matches you picked by hand")
@@ -1968,4 +2036,4 @@ def run(settings: Settings, native: bool = False, host: str = "127.0.0.1", port:
             tabs.on_value_change(lambda e: redraw_saved() if e.value == "Saved lists" or e.value is saved_tab else None)
 
     ui.run(title="CBL Studio", native=native, host=host, port=port, reload=False, show=show and not native,
-           storage_secret=secret)
+           storage_secret=secret, reconnect_timeout=60)  # a busy browser comes back to its page, not a new one

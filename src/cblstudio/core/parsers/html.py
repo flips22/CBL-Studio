@@ -15,12 +15,19 @@ Layouts handled:
   - DC Comics collection pages (dc.com): a heading per section over a grid of issue
     cards (span.thumb-issue__title) with each issue's release date. Cards for whole
     series are reported as skipped, and so are issues the page hadn't loaded yet.
+  - Reading Orders (readingorders.com, a Next.js app): the page's own data, embedded in
+    self.__next_f.push(...) scripts, has every issue in order with its release date and
+    the collected edition it's in. The edition's contents ("Fantastic Four (1998)
+    #570-588") give the series' start year when the issue's name and number are in it.
+    A timeline page (readingorders.com/timeline/...) has no issues, only its reading
+    orders in order: each becomes a list holding a link to its page, to be followed.
 Anything else falls back to reading headings, list items and paragraphs in order.
 Text hidden from view (screen-reader labels, checkbox labels) is ignored everywhere.
 """
 
 from __future__ import annotations
 
+import json
 import re
 from datetime import date
 
@@ -28,8 +35,9 @@ from urllib.parse import urljoin, urlsplit
 
 from bs4 import BeautifulSoup, Tag
 
-from ..models import ImportResult, ParsedLine
-from .lines import group_lines
+from ..models import ImportResult, ParsedLine, ParsedList
+from ..normalize import norm_issue, norm_name
+from .lines import classify, group_lines
 
 _TAGS = ["h1", "h2", "h3", "h4", "h5", "h6", "li", "p", "figcaption", "dt", "dd"]
 _SITE_SUFFIX_RE = re.compile(r"\s+[—–|\-]\s+[^—–|]+$")  # " — Marvel Guides"
@@ -314,7 +322,158 @@ def parse_dc(html: str, url: str = "") -> ImportResult | None:
     return result
 
 
+_NEXT_PUSH_RE = re.compile(r"self\.__next_f\.push\((\[.*?\])\)\s*;?\s*</script>", re.S)
+_ISSUES_KEY_RE = re.compile(r'"issues":\s*(?=\[\s*\{"id":\s*\d+,[^{}]*"order":)')
+_MATERIAL_RE = re.compile(r"^(?:and\s+)?(?:material\s+from\s+)?", re.I)
+
+
+def _next_payload(html: str) -> str:
+    """The text a Next.js page streams to itself in self.__next_f.push([1, "..."]) scripts."""
+    parts = []
+    for chunk in _NEXT_PUSH_RE.findall(html):
+        try:
+            data = json.loads(chunk)
+        except ValueError:
+            continue
+        if len(data) > 1 and isinstance(data[1], str):
+            parts.append(data[1])
+    return "".join(parts)
+
+
+def _collected(contents: str) -> list[tuple[str, int, str]]:
+    """"Fantastic Four (1998) #570-588; FF (2011) #1-5" -> [("Fantastic Four", 1998, "570"), ...].
+    A piece with only numbers ("#605.1, #605-611", "#1-5, 7") belongs to the series before it."""
+    out: list[tuple[str, int, str]] = []
+    series = ""
+    for part in re.split(r"[;,]", contents or ""):
+        part = _MATERIAL_RE.sub("", part.strip())
+        if part[:1].isdigit() or part.startswith("#"):
+            part = f"{series} #{part.lstrip('#')}" if series else ""
+        elif "#" in part:
+            series = part.split("#", 1)[0].strip()
+        line = classify(part)
+        if line.kind == "issue" and line.year:
+            out.extend((line.series, line.year, norm_issue(n)) for n in line.numbers)
+    return out
+
+
+def _with_start_year(text: str, contents: str, year: int | None) -> str:
+    """"Fantastic Four #570" -> "Fantastic Four (1998) #570" when the collected edition it's
+    in lists "Fantastic Four (1998) #570-588". Failing that, a series in the contents whose
+    name starts with the issue's ("S.H.I.E.L.D. by Hickman & Weaver (2018) #5-6" for
+    "S.H.I.E.L.D. Volume 2: #5") is used when it started the year the issue came out."""
+    line = classify(text, "issue")
+    if line.kind != "issue" or line.year or len(line.numbers) != 1:
+        return text
+    name, number = norm_name(line.series), norm_issue(line.numbers[0])
+    pieces = [c for c in _collected(contents) if c[2] == number]
+    exact = {c[1] for c in pieces if norm_name(c[0]) == name}
+    if len(exact) == 1:
+        name_part = text.rpartition("#")[0] if "#" in text else text  # a one-shot listed without "#1"
+        return f"{name_part.strip()} ({exact.pop()}) #{line.numbers[0]}"
+    longer = {(c[0], c[1]) for c in pieces if norm_name(c[0]).startswith(name + " ") and c[1] == year}
+    if not exact and len(longer) == 1:
+        series, start = longer.pop()
+        return f"{series} ({start}) #{line.numbers[0]}"
+    return text
+
+
+_TITLE_YEARS_RE = re.compile(r"\s*\((\d{4})\s*-\s*(\d{4}|present)\)\s*$", re.I)
+
+
+def parse_readingorders(html: str, url: str = "") -> ImportResult | None:
+    """Reading Orders (readingorders.com) page, or None if this isn't one."""
+    payload = _next_payload(html)
+    m = _ISSUES_KEY_RE.search(payload)
+    if not m:
+        return None
+    try:
+        entries, _ = json.JSONDecoder().raw_decode(payload, m.end())
+    except ValueError:
+        return None
+    items: list[tuple] = []
+    years: list[int] = []
+    for entry in sorted(entries, key=lambda e: e.get("order") or 0):
+        issue = entry.get("issues") or {}
+        text = " ".join((issue.get("title") or "").split())
+        if not text:
+            continue
+        year = None
+        if dm := re.match(r"(\d{4})-", issue.get("date") or ""):
+            year = int(dm.group(1))  # the release (store) date
+            years.append(year)
+        text = _with_start_year(text, (issue.get("collection") or {}).get("contents", ""), year)
+        items.append(("issue", text, year))
+    if not items:
+        return None
+    title = clean_page_title(_page_title(html))
+    year_range = (min(years), max(years)) if years else None
+    if tm := _TITLE_YEARS_RE.search(title):  # "Hickman's Secret Warriors/Fantastic Four (2009-2012)"
+        end = date.today().year if tm.group(2).lower() == "present" else int(tm.group(2))
+        year_range = (int(tm.group(1)), end)
+        title = title[: tm.start()].strip() or title
+    result = group_lines(items, default_title=title, title=title, source=url or "html")
+    result.year_range = year_range
+    result.site = "RO"
+    return result
+
+
+RO_HOME = "https://www.readingorders.com/"
+
+
+def is_readingorders(url: str) -> bool:
+    host = urlsplit(url or "").netloc.lower()
+    return host == "readingorders.com" or host.endswith(".readingorders.com")
+
+
+def _array_after(payload: str, key: str, first_key: str) -> list | None:
+    """The JSON array that follows "key": in the payload, when its items start with first_key."""
+    for m in re.finditer(rf'"{key}":\s*(?=\[\s*\{{"{first_key}":)', payload):
+        try:
+            value, _ = json.JSONDecoder().raw_decode(payload, m.end())
+        except ValueError:
+            continue
+        if isinstance(value, list):
+            return value
+    return None
+
+
+def parse_readingorders_timeline(html: str, url: str = "") -> ImportResult | None:
+    """A Reading Orders timeline page (readingorders.com/timeline/...), or None if this isn't one.
+
+    One list per reading order, in the timeline's order, each holding only an "event"
+    line: a link to that reading order's page (with ?timeline=, as the site links it)
+    and how many issues the site says it has. Following the links fills the lists."""
+    payload = _next_payload(html)
+    tm = re.search(r'"timeline":\s*\{"id":\s*(\d+),', payload)
+    events = _array_after(payload, "events", "id")
+    if not tm or not events or not all(isinstance(e, dict) and e.get("slug") for e in events):
+        return None
+    timeline_id = tm.group(1)
+    nm = re.search(r'"name":\s*"((?:[^"\\]|\\.)*)"', payload[tm.end():tm.end() + 500])
+    title = json.loads(f'"{nm.group(1)}"') if nm else clean_page_title(_page_title(html))
+    base = url or RO_HOME
+    lists = []
+    for n, e in enumerate(sorted(events, key=lambda e: e.get("event_order") or 0), 1):
+        name = " ".join((e.get("title") or e["slug"]).split())
+        counts = e.get("issue_counts") or {}
+        total = sum(v for v in counts.values() if isinstance(v, int))
+        link = urljoin(base, f"/reading-orders/{e['slug']}?timeline={timeline_id}")
+        tip = f"{total} issue{'s' if total != 1 else ''}" if total else ""
+        lists.append(ParsedList(title=name, part=str(n),
+                                lines=[ParsedLine(name, "event", reason=tip, link=link)]))
+    return ImportResult(title=title, lists=lists, source=url or "html", site="RO")
+
+
+def _page_title(html: str) -> str:
+    m = re.search(r"<title[^>]*>(.*?)</title>", html, re.S | re.I)
+    return BeautifulSoup(m.group(1), "html.parser").get_text(strip=True) if m else ""
+
+
 def parse_html(html: str, url: str = "") -> ImportResult:
+    if "self.__next_f" in html:  # a Next.js page; only Reading Orders' carries its issue data
+        if ro := parse_readingorders(html, url) or parse_readingorders_timeline(html, url):
+            return ro
     if "thumb-issue__title" in html:
         if dc := parse_dc(html, url):
             return dc

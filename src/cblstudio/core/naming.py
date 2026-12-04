@@ -23,6 +23,7 @@ SITE_ABBREVIATIONS = {
     "marvelguides.com": "MG",
     "leagueofcomicgeeks.com": "LoCG",
     "comicbookreadingorders.com": "CBRO",
+    "readingorders.com": "RO",
     "cmro.travis-starnes.com": "CMRO",
     "comicbookherald.com": "CBH",
     "howtolovecomics.com": "HTLC",
