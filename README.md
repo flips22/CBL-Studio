@@ -330,7 +330,10 @@ the `public_repo` scope (github.com/settings/tokens), set as `GITHUB_TOKEN` or u
 the folder (suggested from the publisher and site, with the repository's folders to
 pick from; the last folder you used for that publisher and site is remembered), the
 file paths, the title and the description, plus a warning when a file would replace
-one already there or has the same name as a list elsewhere. "Open pull request" then
+one already there or has the same name as a list elsewhere. When a list replaces a
+file whose name is in more than one folder (like the Master Reading Order parts in
+both `CBRO` and `CBRO - With Events`), you pick which one it replaces, and nothing is
+sent until you have. "Open pull request" then
 makes your fork if needed, brings it up to date, commits the files on a new branch
 (`cblstudio/...`) and opens the request; the app shows its link. Only GitHub's web
 API is used, so no git install is needed. A folder you type counts as soon as you

@@ -129,6 +129,21 @@ def test_build_files_title_and_body(matcher):
     # A name the repository doesn't have still goes in the chosen folder.
     new = build_files([("Brand New", lm, rep)], "Marvel/Events/LoCG", EXISTING, replace_same_name=True)[0]
     assert new.path == "Marvel/Events/LoCG/Brand New.cbl" and not new.exists
+    assert not fix[0].choices and not fix[0].unpicked
+
+    # The same file name in two folders: you pick which one is replaced.
+    twice = EXISTING + ["Marvel/Other/[Marvel] Thanos War (WEB-CBRO).cbl"]
+    both = build_files(items, "Marvel/Events/LoCG", twice, replace_same_name=True)[0]
+    assert both.unpicked and both.choices == sorted(
+        [fix[0].path, "Marvel/Other/[Marvel] Thanos War (WEB-CBRO).cbl"], key=str.lower)
+    picked = build_files(items, "Marvel/Events/LoCG", twice, replace_same_name=True,
+                         picked={"[marvel] thanos war (web-cbro).cbl": "Marvel/Other/[Marvel] Thanos War (WEB-CBRO).cbl"})[0]
+    assert picked.path == "Marvel/Other/[Marvel] Thanos War (WEB-CBRO).cbl" and picked.exists and not picked.unpicked
+    assert picked.choices and not picked.same_name_elsewhere
+    # A pick that isn't one of them still asks; with replacing off nothing is asked.
+    assert build_files(items, "", twice, replace_same_name=True, picked={"[marvel] thanos war (web-cbro).cbl": "x.cbl"})[0].unpicked
+    off = build_files(items, "Marvel/Events/LoCG", twice)[0]
+    assert not off.choices and not off.unpicked and off.path.startswith("Marvel/Events/LoCG/")
 
     assert pull_title(files, "Doom") == "Add [Marvel] Thanos War (WEB-CBRO)"
     body = pull_body(files, items, "https://leagueofcomicgeeks.com/x", (2025, 2026))

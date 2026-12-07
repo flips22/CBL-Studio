@@ -8,7 +8,7 @@ folders and you can change it before anything is sent.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import PurePosixPath
 
 from .cbl import safe_filename, to_xml
@@ -78,30 +78,47 @@ class ShareFile:
     issues: int
     exists: bool = False             # a file is already at this path (it gets replaced)
     same_name_elsewhere: str = ""    # a file with this name is in another folder
+    # With replacing on and this name in several folders: every one of them. Until you
+    # pick one (`picked`), `path` is only the first and `unpicked` is set.
+    choices: list[str] = field(default_factory=list)
+    unpicked: bool = False
 
 
 def build_files(items: list[tuple[str, ListMatch, ListReport]], folder: str, repo_paths: list[str],
-                include_review: bool = True, replace_same_name: bool = False) -> list[ShareFile]:
+                include_review: bool = True, replace_same_name: bool = False,
+                picked: dict[str, str] | None = None) -> list[ShareFile]:
     """The .cbl files to share: (list name, list, checks) -> path and contents.
 
     With `replace_same_name`, a list whose file name is already in the repository goes
     where that file is, replacing it (fixing a list opened from that CBL), whatever
-    `folder` says; the others go in `folder`."""
+    `folder` says; the others go in `folder`. When that name is in several folders, `picked`
+    (file name, lower case -> path) says which one is replaced."""
     folder = clean_folder(folder)
     existing = {p.lower(): p for p in repo_paths}
-    by_name: dict[str, str] = {}
+    by_name: dict[str, list[str]] = {}
     for p in repo_paths:
-        by_name.setdefault(PurePosixPath(p).name.lower(), p)
+        by_name.setdefault(PurePosixPath(p).name.lower(), []).append(p)
+    picked = {k.lower(): v for k, v in (picked or {}).items()}
     out = []
     for name, lm, rep in items:
         name = safe_filename(name)
         path = f"{folder}/{name}.cbl" if folder else f"{name}.cbl"
-        other = by_name.get(f"{name}.cbl".lower(), "")
-        if replace_same_name and other:
+        key = f"{name}.cbl".lower()
+        same = sorted(by_name.get(key, []), key=str.lower)
+        other = same[0] if same else ""
+        choices: list[str] = []
+        unpicked = False
+        if replace_same_name and same:
+            if len(same) > 1:
+                choices = same
+                pick = picked.get(key, "")
+                unpicked = pick not in same
+                other = same[0] if unpicked else pick
             path = other
         rl = lm.to_reading_list(name, include_review=include_review)
         out.append(ShareFile(name, path, to_xml(rl), rep.will_write, path.lower() in existing,
-                             other if other and other.lower() != path.lower() else ""))
+                             other if other and other.lower() != path.lower() else "",
+                             choices, unpicked))
     return out
 
 

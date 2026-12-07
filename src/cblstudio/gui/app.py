@@ -1826,7 +1826,7 @@ def run(settings: Settings, native: bool = False, host: str = "127.0.0.1", port:
                     send_btn = ui.button("Open pull request", icon="call_merge")
                     send_btn.disable()
                     close_btn = ui.button("Cancel", on_click=dialog.close).props("flat")
-                ctx: dict = {"paths": [], "files": []}
+                ctx: dict = {"paths": [], "files": [], "picked": {}}
                 # Lists already in one pull request of this repository: offer to update it.
                 with open_saved(settings.learned_path) as saved:
                     before = [saved.get(lm.key) if lm.key else None for _, lm, _ in items]
@@ -1893,7 +1893,7 @@ def run(settings: Settings, native: bool = False, host: str = "127.0.0.1", port:
                 def render_files():
                     before = [f.path for f in ctx.get("files") or []]
                     ctx["files"] = build_files(items, folder.value or "", ctx["paths"], include_review,
-                                               replace_same_name=replace_box.value)
+                                               replace_same_name=replace_box.value, picked=ctx["picked"])
                     update_body(before)
                     files_box.clear()
                     with files_box:
@@ -1905,14 +1905,39 @@ def run(settings: Settings, native: bool = False, host: str = "127.0.0.1", port:
                         for f in ctx["files"]:
                             with ui.row().classes("items-center gap-2 no-wrap"):
                                 ui.icon("description").classes("text-gray-500")
-                                ui.label(f"{f.path}  ·  {f.issues} issues").classes("text-sm line-issue")
-                                if f.exists:
+                                ui.label(f"{f.name}.cbl  ·  {f.issues} issues" if f.unpicked
+                                         else f"{f.path}  ·  {f.issues} issues").classes("text-sm line-issue")
+                                if f.exists and not f.unpicked:
                                     ui.badge("replaces the existing file", color="orange")
                                     if replace_box.value and not f.path.startswith((folder.value or "") + "/"):
                                         ui.label("(in its own folder)").classes("text-xs text-gray-500")
                                 if f.same_name_elsewhere:
                                     ui.badge("same name already in the repo", color="orange") \
                                         .tooltip(f.same_name_elsewhere)
+                            if f.choices:
+                                # The same file name is in several folders: you say which one this fixes.
+                                with ui.column().classes("w-full gap-0 pl-8"):
+                                    ui.label(f"{len(f.choices)} files in the repository are called {f.name}.cbl. "
+                                             "Which one does this replace?") \
+                                        .classes("text-xs " + ("text-red-700" if f.unpicked else "text-gray-500"))
+                                    ui.select({c: c for c in f.choices}, value=None if f.unpicked else f.path,
+                                              label="File to replace",
+                                              on_change=lambda e, key=f"{f.name}.cbl".lower(): pick_file(key, e.value)) \
+                                        .classes("w-full").props("dense outlined")
+
+                def pick_file(key: str, path: str | None):
+                    if not path or ctx["picked"].get(key) == path:
+                        return
+                    ctx["picked"][key] = path
+                    auto_title = (title.value or "") == pull_title(ctx["files"], result.title if result else "")
+                    render_files()
+                    if auto_title and not (mode.value == "update" and existing):
+                        title.value = pull_title(ctx["files"], result.title if result else "")
+                    if len(ctx["files"]) == 1 and not existing and "/" in path:
+                        where = path.rsplit("/", 1)[0]  # the folder box shows where the replaced file is
+                        if where != folder.value:
+                            options = list(folder.options or [])
+                            folder.set_options(options if where in options else [*options, where], value=where)
 
                 async def load():
                     try:
@@ -1931,7 +1956,7 @@ def run(settings: Settings, native: bool = False, host: str = "127.0.0.1", port:
                     render_files()
                     replace_box.visible = any(f.exists or f.same_name_elsewhere
                                               for f in build_files(items, "", paths, include_review))
-                    if replace_box.value and ctx["files"] and all(f.exists for f in ctx["files"])                             and "/" in ctx["files"][0].path and not existing:
+                    if replace_box.value and ctx["files"] and all(f.exists and not f.unpicked for f in ctx["files"])                             and "/" in ctx["files"][0].path and not existing:
                         # the folder box shows where the replaced file is
                         where = ctx["files"][0].path.rsplit("/", 1)[0]
                         folder.set_options(folders if where in folders else [*folders, where], value=where)
@@ -1952,6 +1977,11 @@ def run(settings: Settings, native: bool = False, host: str = "127.0.0.1", port:
                     render_files()
                     if not ctx["files"]:
                         ui.notify("Nothing to share", type="warning")
+                        return
+                    unpicked = [f.name for f in ctx["files"] if f.unpicked]
+                    if unpicked:
+                        ui.notify(f"Pick which file {unpicked[0]}.cbl replaces: that name is in more than one "
+                                  "folder", type="warning")
                         return
                     if not (title.value or "").strip():
                         ui.notify("Give the pull request a title", type="warning")
