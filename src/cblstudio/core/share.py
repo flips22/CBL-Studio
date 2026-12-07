@@ -81,8 +81,12 @@ class ShareFile:
 
 
 def build_files(items: list[tuple[str, ListMatch, ListReport]], folder: str, repo_paths: list[str],
-                include_review: bool = True) -> list[ShareFile]:
-    """The .cbl files to share: (list name, list, checks) -> path and contents."""
+                include_review: bool = True, replace_same_name: bool = False) -> list[ShareFile]:
+    """The .cbl files to share: (list name, list, checks) -> path and contents.
+
+    With `replace_same_name`, a list whose file name is already in the repository goes
+    where that file is, replacing it (fixing a list opened from that CBL), whatever
+    `folder` says; the others go in `folder`."""
     folder = clean_folder(folder)
     existing = {p.lower(): p for p in repo_paths}
     by_name: dict[str, str] = {}
@@ -92,22 +96,29 @@ def build_files(items: list[tuple[str, ListMatch, ListReport]], folder: str, rep
     for name, lm, rep in items:
         name = safe_filename(name)
         path = f"{folder}/{name}.cbl" if folder else f"{name}.cbl"
-        rl = lm.to_reading_list(name, include_review=include_review)
         other = by_name.get(f"{name}.cbl".lower(), "")
+        if replace_same_name and other:
+            path = other
+        rl = lm.to_reading_list(name, include_review=include_review)
         out.append(ShareFile(name, path, to_xml(rl), rep.will_write, path.lower() in existing,
                              other if other and other.lower() != path.lower() else ""))
     return out
 
 
 def pull_title(files: list[ShareFile], group: str) -> str:
+    if files and all(f.exists for f in files):  # every file replaces one already there
+        return f"Fix {files[0].name}" if len(files) == 1 else f"Fix {len(files)} reading lists"
     if len(files) == 1:
         return f"Add {files[0].name}"
     return f"Add {len(files)} reading lists: {group}" if group else f"Add {len(files)} reading lists"
 
 
 def pull_body(files: list[ShareFile], items: list[tuple[str, ListMatch, ListReport]], source: str,
-              year_range: tuple[int, int] | None) -> str:
-    """The pull request's description: where the lists came from and how they were checked."""
+              year_range: tuple[int, int] | None, changes: dict[str, list[str]] | None = None) -> str:
+    """The pull request's description: where the lists came from and how they were checked.
+
+    `changes` ({path: bullet lines}, from cbldiff.cbl_changes) says what a fix changed in
+    a file it replaces."""
     lines = []
     if source.startswith(("http://", "https://")):
         lines.append(f"Reading order from {source}")
@@ -127,6 +138,10 @@ def pull_body(files: list[ShareFile], items: list[tuple[str, ListMatch, ListRepo
         if f.exists:
             notes.append("replaces the existing file")
         lines.append(f"| `{f.path}` | {f.issues} | {'; '.join(notes) or 'all issues matched'} |")
+    for f in files:
+        if f.exists and (f.path in (changes or {})):
+            lines += ["", f"**Changes to `{f.path}`**", ""]
+            lines += changes[f.path] or ["- No change to the issues: same books, same order."]
     publisher = main_publisher(items[0][1]) if items else ""
     lines += ["",
               "Every issue was matched to ComicVine IDs against a local ComicVine database and checked "

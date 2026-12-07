@@ -7,6 +7,7 @@ page stays responsive. This screen only calls the core library.
 from __future__ import annotations
 
 import inspect
+import json
 import re
 from pathlib import Path
 
@@ -32,6 +33,7 @@ from .savedview import saved_lists_panel
 from .weekreview import week_review_panel
 from .yearreview import credits_review_panel, year_review_panel
 from ..core.export import export_cbl, export_xlsx
+from ..core.cbldiff import cbl_changes
 from ..core.github import GitHub, GitHubError
 from ..core.learned import LearnedDB
 from ..core.listedits import TOP, apply_edits, list_key, row_id
@@ -41,7 +43,7 @@ from ..core.matcher import (
     month_label, review_order, row_window, suggest_year_range, year_range_window,
 )
 from ..core.models import ImportResult
-from ..core.parsers import CBLError, FetchError, parse_cbl, parse_html, parse_text, parse_url
+from ..core.parsers import CBLError, FetchError, parse_cbls, parse_html, parse_text, parse_url
 from ..core.pagecache import CachedFetch
 from ..core.parsers.events import event_lines, expand_events, is_timeline
 from ..core.parsers.web import fetch
@@ -159,6 +161,18 @@ def _track(settings: Settings, origin: dict | None, years, lists: list[tuple[Lis
         for lm, file_name in lists:
             if lm.key:
                 saved.save_list(lm.key, sid, lm.title, lm.part, lm.name, file_name, lm.counts(), lm.deleted_count())
+
+
+def _saved_cbls(content: str) -> dict[str, str]:
+    """The CBL files a saved list was read from: {file name: text}. Older saves kept one
+    file's text without its name."""
+    try:
+        files = json.loads(content) if content.lstrip().startswith("[") else None
+    except ValueError:
+        files = None
+    if isinstance(files, list) and all(isinstance(f, dict) for f in files):
+        return {f.get("name") or f"List {i + 1}": f.get("text", "") for i, f in enumerate(files)}
+    return {"": content}
 
 
 def _saved_names(settings: Settings, keys: list[str]) -> dict[str, str]:
@@ -388,7 +402,7 @@ def run(settings: Settings, native: bool = False, host: str = "127.0.0.1", port:
     @ui.page("/")
     def index():
         ui.add_css(CSS + DARK_CSS)
-        state: dict = {"result": None, "matches": [], "html": ""}
+        state: dict = {"result": None, "matches": [], "html": "", "cbls": {}}
         # Dialogs live here, not inside whatever was clicked, so one dialog can close
         # itself and open another (a flagged row in the export checks opens its review).
         dialogs_home = ui.element("div")
@@ -405,9 +419,20 @@ def run(settings: Settings, native: bool = False, host: str = "127.0.0.1", port:
             data = e.file.read() if hasattr(e, "file") else e.content.read()
             if inspect.isawaitable(data):
                 data = await data
-            state["cbl"] = data.decode("utf-8-sig", errors="replace") if isinstance(data, bytes) else data
-            state["cbl_name"] = getattr(getattr(e, "file", None), "name", "") or getattr(e, "name", "") or ""
-            ui.notify("CBL file loaded: click Read lists")
+            name = getattr(getattr(e, "file", None), "name", "") or getattr(e, "name", "") or f"List {len(state['cbls']) + 1}"
+            state["cbls"][name] = data.decode("utf-8-sig", errors="replace") if isinstance(data, bytes) else data
+            show_cbls()
+
+        def show_cbls():
+            names = list(state["cbls"])
+            cbl_loaded.text = (f"{len(names)} CBL file{'s' if len(names) != 1 else ''} loaded: "
+                               + ", ".join(n or "(saved list)" for n in names) + ". Click Read lists.") if names else ""
+            cbl_clear.visible = bool(names)
+
+        def clear_cbls():
+            state["cbls"].clear()
+            cbl_upload.reset()
+            show_cbls()
 
         async def do_parse():
             if state.get("adding_events"):
@@ -424,11 +449,13 @@ def run(settings: Settings, native: bool = False, host: str = "127.0.0.1", port:
                     result = parse_html(page, url=address)
                     origin = {"kind": "url", "url": address, "content": page}
                 elif src.value == "cbl":
-                    if not state.get("cbl"):
+                    if not state["cbls"]:
                         ui.notify("Choose a CBL file first", type="warning")
                         return
-                    result = parse_cbl(state["cbl"], state.get("cbl_name", ""))
-                    origin = {"kind": "cbl", "content": state["cbl"]}
+                    files = list(state["cbls"].items())
+                    result = parse_cbls(files)
+                    # Kept with their file names, so a reopened list still replaces its file.
+                    origin = {"kind": "cbl", "content": json.dumps([{"name": n, "text": t} for n, t in files])}
                 elif src.value == "html":
                     if not state["html"]:
                         ui.notify("Choose a saved HTML file first", type="warning")
@@ -677,8 +704,12 @@ def run(settings: Settings, native: bool = False, host: str = "127.0.0.1", port:
             state["years"] = years
             names = _saved_names(settings, [m.key for m in matches if m.key])
             from_cbl = (state.get("origin") or {}).get("kind") == "cbl"
+            # A CBL file keeps its own file name, so sharing it replaces that file in the repository.
             for lm in matches:
-                lm.name = names.get(lm.key, lm.name) or (lm.title if from_cbl else "")
+                stem = lm.parsed.source_file if from_cbl and lm.parsed else ""
+                lm.name = names.get(lm.key, lm.name) or ((stem or lm.title) if from_cbl else "")
+                if stem:
+                    lm.cbl_file = (stem, lm.title)
             track(*matches)
             state["opened"] = set()  # a new match starts with every list closed
             # A timeline's lists span decades: each is named by its own years instead.
@@ -1158,7 +1189,7 @@ def run(settings: Settings, native: bool = False, host: str = "127.0.0.1", port:
                         return
                     fresh = (await background.io_bound(_match_all, settings, [lm.parsed], state.get("years"),
                                                        state.get("source", "")))[0]
-                    fresh.name = lm.name
+                    fresh.name, fresh.cbl_file = lm.name, lm.cbl_file
                     idx = state["matches"].index(lm)
                     state["matches"][idx] = fresh
                     ui.notify(f"Forgot {saved} edit(s); the list is back to how the page has it.")
@@ -1724,6 +1755,12 @@ def run(settings: Settings, native: bool = False, host: str = "127.0.0.1", port:
                                        new_value_mode="add-unique").classes("w-full").props("dense outlined") \
                         .tooltip("Pick one of the repository's folders, or type a new one (it's used as soon "
                                  "as you click away or press Enter)")
+                    # A list opened from a CBL file is usually a fix of that file: replace it where it is.
+                    from_cbl = (state.get("origin") or {}).get("kind") == "cbl"
+                    replace_box = ui.checkbox("Replace files with the same name where they are in the repository",
+                                              value=from_cbl).props("dense")                         .tooltip("On: a list whose file name is already in the repository replaces that file, "
+                                 "in its folder. Off: it goes in the folder above as a new file.")
+                    replace_box.visible = False  # shown once a name is found in the repository
                     files_box = ui.column().classes("w-full gap-1")
                     title = ui.input("Pull request title").classes("w-full").props("dense outlined")
                     body = ui.textarea("Description").classes("w-full").props("outlined autogrow")
@@ -1765,12 +1802,20 @@ def run(settings: Settings, native: bool = False, host: str = "127.0.0.1", port:
                                        else f"Update {len(ctx['files'])} reading lists") if updating \
                             else pull_title(ctx["files"], result.title if result else "")
 
+                def file_changes() -> dict[str, list[str]]:
+                    """For a fix of the CBL this list was opened from: what changed, by file."""
+                    if not from_cbl:
+                        return {}
+                    return {f.path: cbl_changes(lm.parsed.original, f.xml)
+                            for f, (_, lm, _) in zip(ctx["files"], items)
+                            if f.exists and lm.parsed and lm.parsed.original}
+
                 def update_body(old_paths: list[str]):
                     """The description lists each file's path: keep it in step with the folder. As
                     written by the app it's written again; edited by you, only the paths change."""
                     if "body_auto" not in ctx:
                         return  # not filled in yet
-                    fresh = pull_body(ctx["files"], items, source, state.get("years"))
+                    fresh = pull_body(ctx["files"], items, source, state.get("years"), file_changes())
                     if (body.value or "") == ctx["body_auto"]:
                         body.value = fresh
                     else:
@@ -1793,7 +1838,8 @@ def run(settings: Settings, native: bool = False, host: str = "127.0.0.1", port:
 
                 def render_files():
                     before = [f.path for f in ctx.get("files") or []]
-                    ctx["files"] = build_files(items, folder.value or "", ctx["paths"], include_review)
+                    ctx["files"] = build_files(items, folder.value or "", ctx["paths"], include_review,
+                                               replace_same_name=replace_box.value)
                     update_body(before)
                     files_box.clear()
                     with files_box:
@@ -1808,6 +1854,8 @@ def run(settings: Settings, native: bool = False, host: str = "127.0.0.1", port:
                                 ui.label(f"{f.path}  ·  {f.issues} issues").classes("text-sm line-issue")
                                 if f.exists:
                                     ui.badge("replaces the existing file", color="orange")
+                                    if replace_box.value and not f.path.startswith((folder.value or "") + "/"):
+                                        ui.label("(in its own folder)").classes("text-xs text-gray-500")
                                 if f.same_name_elsewhere:
                                     ui.badge("same name already in the repo", color="orange") \
                                         .tooltip(f.same_name_elsewhere)
@@ -1827,8 +1875,15 @@ def run(settings: Settings, native: bool = False, host: str = "127.0.0.1", port:
                         start = before[0].pr_path.rsplit("/", 1)[0]  # where it went in the pull request
                     folder.set_options(folders if start in folders else [*folders, start], value=start)
                     render_files()
+                    replace_box.visible = any(f.exists or f.same_name_elsewhere
+                                              for f in build_files(items, "", paths, include_review))
+                    if replace_box.value and ctx["files"] and all(f.exists for f in ctx["files"])                             and "/" in ctx["files"][0].path and not existing:
+                        # the folder box shows where the replaced file is
+                        where = ctx["files"][0].path.rsplit("/", 1)[0]
+                        folder.set_options(folders if where in folders else [*folders, where], value=where)
+                        render_files()
                     title.value = pull_title(ctx["files"], result.title if result else "")
-                    body.value = ctx["body_auto"] = pull_body(ctx["files"], items, source, state.get("years"))
+                    body.value = ctx["body_auto"] = pull_body(ctx["files"], items, source, state.get("years"), file_changes())
                     mine = repo.split("/")[0].lower() == login.lower()
                     status.text = (f"As {login}, on a new branch of {repo} (your repository)." if mine else
                                    f"As {login}, from your fork {login}/{repo.split('/')[1]} (made if you don't "
@@ -1916,6 +1971,16 @@ def run(settings: Settings, native: bool = False, host: str = "127.0.0.1", port:
                 folder.on("input-value", lambda e: ctx.__setitem__("typed", e.args if isinstance(e.args, str) else ""))
                 folder.on("blur", lambda _: commit_typed())
                 mode.on_value_change(lambda _: show_mode())
+
+                def on_replace(_):
+                    if not ctx["paths"]:
+                        return
+                    auto_title = (title.value or "") == pull_title(ctx["files"], result.title if result else "")
+                    render_files()
+                    if auto_title and not (mode.value == "update" and existing):
+                        title.value = pull_title(ctx["files"], result.title if result else "")
+
+                replace_box.on_value_change(on_replace)
                 send_btn.on_click(send)
                 ui.timer(0.05, load, once=True)
             dialog.on_value_change(lambda e: None if e.value else dialog.delete())
@@ -1946,7 +2011,9 @@ def run(settings: Settings, native: bool = False, host: str = "127.0.0.1", port:
                 state["html"] = source.content
             elif source.kind == "cbl":
                 src.value = "cbl"
-                state["cbl"], state["cbl_name"] = source.content, ""
+                state["cbls"].clear()
+                state["cbls"].update(_saved_cbls(source.content))
+                show_cbls()
             else:
                 src.value, text.value, list_title.value = "text", source.content, source.list_title or "Reading List"
             await do_parse()
@@ -1996,10 +2063,17 @@ def run(settings: Settings, native: bool = False, host: str = "127.0.0.1", port:
                     upload = ui.upload(label="Saved HTML page", auto_upload=True, on_upload=on_upload).props("accept=.html,.htm")
                     upload.bind_visibility_from(src, "value", value="html")
                     with ui.column().classes("w-full gap-1") as cbl_box:
-                        ui.upload(label="CBL file to edit", auto_upload=True, on_upload=on_cbl_upload) \
-                            .props("accept=.cbl,.xml")
-                        ui.label("Its books keep their ComicVine ids, so it opens matched as it was. Edit it, "
-                                 "then export or share it as usual.").classes("text-xs text-gray-500")
+                        cbl_upload = ui.upload(label="CBL files to edit", multiple=True, auto_upload=True,
+                                               on_upload=on_cbl_upload).props("accept=.cbl,.xml")
+                        with ui.row().classes("items-center gap-2"):
+                            cbl_loaded = ui.label().classes("text-sm")
+                            cbl_clear = ui.button("Clear", icon="clear_all", on_click=lambda: clear_cbls()) \
+                                .props("flat dense no-caps")
+                            cbl_clear.visible = False
+                        ui.label("Pick one or several: each file is its own list. Their books keep their ComicVine "
+                                 "ids, so they open matched as they were. Edit them, then export or share them "
+                                 "(sharing replaces each file in the repository, in one pull request).") \
+                            .classes("text-xs text-gray-500")
                     cbl_box.bind_visibility_from(src, "value", value="cbl")
 
                     with ui.row().classes("items-end gap-4 flex-wrap"):

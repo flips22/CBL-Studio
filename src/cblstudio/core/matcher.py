@@ -109,6 +109,9 @@ class ListMatch:
     parsed: ParsedList | None = None  # what it was matched from, to match it again
     saved_edits: int = 0  # saved edits replayed on it
     skipped_edits: int = 0  # saved edits whose row isn't in the list any more
+    # Opened from a CBL file: (its file name, its <Name>). Written under that file name, it
+    # keeps its own <Name>, so fixing a file changes only what you changed.
+    cbl_file: tuple[str, str] | None = None
 
     def counts(self) -> dict[str, int]:
         """Rows per status, leaving out deleted rows."""
@@ -205,6 +208,8 @@ class ListMatch:
                     issue_id=r.issue.id,
                 )
             )
+        if self.cbl_file and name and name == self.cbl_file[0] and self.cbl_file[1]:
+            name = self.cbl_file[1]
         return ReadingList(name or self.title, books)
 
     def replace_row(self, idx: int, sub: "ListMatch") -> list[int]:

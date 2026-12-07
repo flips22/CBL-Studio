@@ -117,6 +117,19 @@ def test_build_files_title_and_body(matcher):
     same = build_files(items, "Marvel/Events/CBRO/1972-1981 - Part 2", EXISTING)[0]
     assert same.exists and not same.same_name_elsewhere
 
+    # Fixing a list opened from the repository's CBL: it replaces that file where it is.
+    fix = build_files(items, "Marvel/Events/LoCG", EXISTING, replace_same_name=True)
+    assert fix[0].path == "Marvel/Events/CBRO/1972-1981 - Part 2/[Marvel] Thanos War (WEB-CBRO).cbl"
+    assert fix[0].exists and not fix[0].same_name_elsewhere
+    assert pull_title(fix, "Doom") == "Fix [Marvel] Thanos War (WEB-CBRO)"
+    fix_body = pull_body(fix, items, "", None, {fix[0].path: ["- Removed (1):", "  - X (2000) #1"]})
+    assert f"**Changes to `{fix[0].path}`**" in fix_body and "  - X (2000) #1" in fix_body
+    assert "- No change to the issues" in pull_body(fix, items, "", None, {fix[0].path: []})
+    assert "Changes to" not in pull_body(fix, items, "", None)
+    # A name the repository doesn't have still goes in the chosen folder.
+    new = build_files([("Brand New", lm, rep)], "Marvel/Events/LoCG", EXISTING, replace_same_name=True)[0]
+    assert new.path == "Marvel/Events/LoCG/Brand New.cbl" and not new.exists
+
     assert pull_title(files, "Doom") == "Add [Marvel] Thanos War (WEB-CBRO)"
     body = pull_body(files, items, "https://leagueofcomicgeeks.com/x", (2025, 2026))
     assert "Reading order from https://leagueofcomicgeeks.com/x" in body and "2025-2026" in body

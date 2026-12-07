@@ -51,3 +51,24 @@ def test_cbl_ids_are_kept_over_name_matching(matcher):
                             (2025, 2026))
     assert lm.rows[0].group.chosen.volume.id == 145912 and not lm.rows[0].group.pinned
     assert lm.rows[0].status in (OK, REVIEW)
+
+
+def test_several_cbl_files_are_one_list_each():
+    from cblstudio.core.parsers import parse_cbls
+    a = _cbl(_book("X", "1", 2020, 2020), name="Alpha")
+    b = _cbl(_book("Y", "2", 2021, 2021) + _book("Y", "3", 2021, 2021), name="Beta")
+    res = parse_cbls([("A file.cbl", a), (r"C:\lists\B file.cbl", b)])
+    assert res.title == "2 CBL files" and [pl.title for pl in res.lists] == ["Alpha", "Beta"]
+    assert [pl.source_file for pl in res.lists] == ["A file", "B file"]
+    assert res.lists[1].original == b and len(res.lists[1].entries) == 2
+    assert parse_cbls([("A file.cbl", a)]).title == "Alpha"
+    with pytest.raises(CBLError, match="bad.cbl"):
+        parse_cbls([("A file.cbl", a), ("bad.cbl", "not xml")])
+
+
+def test_saved_cbl_sources_old_and_new():
+    import json
+    from cblstudio.gui.app import _saved_cbls
+    assert _saved_cbls("<ReadingList/>") == {"": "<ReadingList/>"}  # saved before file names were kept
+    saved = json.dumps([{"name": "A.cbl", "text": "<a/>"}, {"name": "B.cbl", "text": "<b/>"}])
+    assert _saved_cbls(saved) == {"A.cbl": "<a/>", "B.cbl": "<b/>"}

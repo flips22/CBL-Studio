@@ -43,4 +43,19 @@ def parse_cbl(text: str, filename: str = "") -> ImportResult:
                                 issue_year=year, volume_id=vid, issue_id=iid))
     if not any(l.kind == "issue" for l in lines):
         raise CBLError("That CBL file has no books in it.")
-    return ImportResult(title=title, lists=[ParsedList(title=title, lines=lines)], preamble=[], source="cbl")
+    return ImportResult(title=title, lists=[ParsedList(title=title, lines=lines, source_file=stem, original=text)],
+                        preamble=[], source="cbl")
+
+
+def parse_cbls(files: list[tuple[str, str]]) -> ImportResult:
+    """Several .cbl files ((file name, text) each), one list per file, in the order given."""
+    if not files:
+        raise CBLError("Choose a CBL file first")
+    lists = []
+    for filename, text in files:
+        try:
+            lists += parse_cbl(text, filename).lists
+        except CBLError as e:
+            raise CBLError(f"{filename}: {e}" if filename and len(files) > 1 else str(e)) from e
+    title = lists[0].title if len(lists) == 1 else f"{len(lists)} CBL files"
+    return ImportResult(title=title, lists=lists, preamble=[], source="cbl")

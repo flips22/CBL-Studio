@@ -46,6 +46,10 @@ class ParsedList:
     # Background reading, "After ...", collected editions: shown, but not matched or
     # exported unless you include them.
     optional: bool = False
+    # Read from a CBL file: its file name (without .cbl) and its text as it was, so a fix
+    # can replace that file and say what changed.
+    source_file: str = ""
+    original: str = field(default="", repr=False)
 
     @property
     def entries(self) -> list[IssueRef]:
