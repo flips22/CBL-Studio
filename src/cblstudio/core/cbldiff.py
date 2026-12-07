@@ -143,3 +143,55 @@ def cbl_changes(old_xml: str, new_xml: str) -> list[str]:
         out.append(f"- Series name, volume or number corrected ({len(relabelled)}):")
         out += _capped(relabelled)
     return out
+
+
+@dataclass
+class CompareRow:
+    """One line of a side-by-side comparison. `status` is same, changed (the same issue
+    matched differently), removed (only in the first), added (only in the second), or
+    moved (in both, at another place: shown where it left and where it arrived)."""
+    status: str
+    old: Book | None
+    new: Book | None
+    old_pos: int | None  # 1-based place in each file
+    new_pos: int | None
+
+
+def compare_rows(old: list[Book], new: list[Book]) -> list[CompareRow]:
+    """The two lists of books lined up, in order, so the differences can be read down."""
+    from difflib import SequenceMatcher
+
+    old_keys = {b.key for b in old}
+    new_keys = {b.key for b in new}
+    rows: list[CompareRow] = []
+
+    def gone(i):
+        b = old[i]
+        rows.append(CompareRow("moved" if b.key in new_keys else "removed", b, None, i + 1, None))
+
+    def came(j):
+        b = new[j]
+        rows.append(CompareRow("moved" if b.key in old_keys else "added", None, b, None, j + 1))
+
+    sm = SequenceMatcher(None, [b.key for b in old], [b.key for b in new], autojunk=False)
+    for op, i1, i2, j1, j2 in sm.get_opcodes():
+        if op == "equal":
+            rows += [CompareRow("same", old[i], new[j], i + 1, j + 1) for i, j in zip(range(i1, i2), range(j1, j2))]
+            continue
+        i, j = i1, j1
+        while i < i2 and j < j2:  # side by side while both have lines here
+            a, b = old[i], new[j]
+            if a.same_issue == b.same_issue and a.key not in new_keys and b.key not in old_keys:
+                rows.append(CompareRow("changed", a, b, i + 1, j + 1))
+                i, j = i + 1, j + 1
+            elif a.key in new_keys or a.same_issue not in {x.same_issue for x in new[j:j2]}:
+                gone(i)
+                i += 1
+            else:
+                came(j)
+                j += 1
+        for k in range(i, i2):
+            gone(k)
+        for k in range(j, j2):
+            came(k)
+    return rows

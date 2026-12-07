@@ -57,3 +57,24 @@ def test_cbl_keeps_its_own_name_under_its_file_name(matcher):
     lm.cbl_file = ("[Marvel] 1971 Kree-Skrull War (WEB-CBRO)", "[Marvel] Kree-Skrull War (WEB-CBRO)")
     assert lm.to_reading_list("[Marvel] 1971 Kree-Skrull War (WEB-CBRO)").name == "[Marvel] Kree-Skrull War (WEB-CBRO)"
     assert lm.to_reading_list("Renamed").name == "Renamed"  # a new name is a new list
+
+
+def test_compare_rows_line_up_side_by_side():
+    from cblstudio.core.cbldiff import compare_rows, read_books
+    fixed = ("Avengers", "2", "1998", "902")
+    _, old = read_books(cbl("L", A1, A2, A3, X1))
+    _, new = read_books(cbl("L", A1, fixed, X1, A3, ("Hulk", "1", "1962", "301")))
+    got = [(r.status, r.old_pos, r.new_pos) for r in compare_rows(old, new)]
+    assert got == [("same", 1, 1), ("changed", 2, 2), ("moved", None, 3), ("same", 3, 4),
+                   ("moved", 4, None), ("added", None, 5)]
+
+
+def test_compare_command(tmp_path, capsys):
+    from cblstudio.cli import main
+    a, b = tmp_path / "a.cbl", tmp_path / "b.cbl"
+    a.write_text(cbl("L", A1, A2), encoding="utf-8")
+    b.write_text(cbl("L", A1), encoding="utf-8")
+    main(["compare", str(a), str(b), "--rows"])
+    out = capsys.readouterr().out
+    assert "a.cbl (2 books) -> b.cbl (1 books)" in out and "- Removed (1):" in out
+    assert "removed" in out and "Avengers (1963) #2" in out and "→" not in out

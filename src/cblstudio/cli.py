@@ -1,4 +1,4 @@
-"""Command line: cblstudio index | seed | import | benchmark | gui"""
+"""Command line: cblstudio index | seed | import | forget | compare | benchmark | gui"""
 
 from __future__ import annotations
 
@@ -192,6 +192,36 @@ def cmd_gui(args, settings: Settings) -> None:
     run(settings, native=args.native, host=args.host, port=args.port, show=not args.no_browser, password=password)
 
 
+def cmd_compare(args, settings: Settings) -> None:
+    from .core.cbldiff import cbl_changes, compare_rows, read_books
+
+    texts = []
+    for f in (args.first, args.second):
+        try:
+            texts.append(Path(f).read_text(encoding="utf-8-sig"))
+        except OSError as e:
+            sys.exit(f"Can't read {f}: {e}")
+    try:
+        (_, old), (_, new) = read_books(texts[0]), read_books(texts[1])
+    except ValueError as e:
+        sys.exit(f"Can't read a file: {e}")
+    print(f"{Path(args.first).name} ({len(old)} books) -> {Path(args.second).name} ({len(new)} books)")
+    changes = cbl_changes(texts[0], texts[1])
+    if not changes:
+        print("No difference.")
+        return
+    # Plain characters: a Windows console may not have "→", curly quotes or "…".
+    print("\n".join(changes).translate(str.maketrans({"→": "->", "“": '"', "”": '"', "…": "..."})))
+    if args.rows:
+        print()
+        for r in compare_rows(old, new):
+            if r.status == "same":
+                continue
+            left = f"{r.old_pos:>4} {r.old.label()}" if r.old else ""
+            right = f"{r.new_pos:>4} {r.new.label()}" if r.new else ""
+            print(f"{r.status:<8} {left:<50} | {right}")
+
+
 def main(argv: list[str] | None = None) -> None:
     ap = argparse.ArgumentParser(prog="cblstudio", description="Build .cbl reading lists matched to ComicVine.")
     ap.add_argument("--config", type=Path, help="path to cblstudio.toml")
@@ -231,6 +261,12 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--volume", type=int, help="only the match to this ComicVine volume ID")
     p.add_argument("--yes", action="store_true", help="remove them (otherwise just list them)")
     p.set_defaults(func=cmd_forget)
+
+    p = sub.add_parser("compare", help="say what is different between two .cbl files")
+    p.add_argument("first", help="e.g. the repository's version")
+    p.add_argument("second", help="e.g. your fixed version")
+    p.add_argument("--rows", action="store_true", help="also list every differing row, side by side")
+    p.set_defaults(func=cmd_compare)
 
     p = sub.add_parser("benchmark", help="measure accuracy against verified .cbl files")
     p.add_argument("cbl_dir")

@@ -222,6 +222,15 @@ matched by name or number as usual. The list keeps the CBL's own name as its fil
 name. Then edit it (delete, add or sort rows, review, Check Mylar) and export or
 share it; sharing into the same folder replaces the file there.
 
+You can upload several CBLs at once (one list each). Sharing lists opened from CBL
+files replaces each file where it already is in the repository, as one pull request
+whose description says what changed in each file.
+
+**Compare CBLs.** The button next to Learned matches takes two .cbl files (say the
+repository's version and your fix) and says what is different: books added,
+removed, moved, or matched to a different ComicVine issue, with the two lists side
+by side. From the command line: `uv run cblstudio compare first.cbl second.cbl --rows`.
+
 **Publisher blacklist.** The button next to Learned matches lists the publishers
 whose volumes matching never suggests (mostly foreign reprints). Take one off with
 its ✕, or add more by picking from localcv.db's publishers or typing a name. Changes

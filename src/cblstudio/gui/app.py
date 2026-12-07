@@ -29,6 +29,7 @@ from .theme import DARK_CSS, full_text_tooltips, neutral_chart, theme_switch
 from .reviewtable import _mylar_add, mylar_client
 from .blacklist import Blacklist
 from .indexbanner import index_banner
+from .compareview import compare_dialog
 from .savedview import saved_lists_panel
 from .weekreview import week_review_panel
 from .yearreview import credits_review_panel, year_review_panel
@@ -2143,6 +2144,9 @@ def run(settings: Settings, native: bool = False, host: str = "127.0.0.1", port:
                         match_btn = ui.button("Match", on_click=do_match)
                         export_btn = ui.button("Export CBLs", on_click=do_export)
                         ui.button("Learned matches", on_click=lambda: show_learned()).props("outline")                     .tooltip("Review and delete matches you picked by hand")
+                        ui.button("Compare CBLs", icon="compare_arrows",
+                                  on_click=lambda: compare_dialog(dialogs_home)).props("outline") \
+                            .tooltip("Two .cbl files side by side: what's added, removed, moved or matched differently")
                         ui.button("Publisher blacklist", icon="block", on_click=blacklist.open).props("outline") \
                             .tooltip("Publishers whose volumes matching never suggests: see, add and remove them")
                         spinner = ui.spinner(size="lg")
