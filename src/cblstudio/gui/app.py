@@ -191,6 +191,20 @@ def _save_edit(settings: Settings, lm: ListMatch, kind: str, row: str, text: str
         learned.close()
 
 
+def _replacements_in(settings: Settings, lm: ListMatch) -> list[tuple[str, str, int | None, str]]:
+    """Lines of this list swapped for lines you remembered (a TPB for its issues, say):
+    (label, series, year, number) each. They apply to every list with that line."""
+    if lm.parsed is None or not any((r.entry.note or "").startswith("replaces ") for r in lm.rows):
+        return []
+    learned = LearnedDB(settings.learned_path)
+    try:
+        return [(f"{l.series}{f' ({l.year})' if l.year else ''} #{l.numbers[0]}", l.series, l.year, l.numbers[0])
+                for l in lm.parsed.lines
+                if l.kind == "issue" and len(l.numbers) == 1 and learned.replacement_for(l.series, l.year, l.numbers[0])]
+    finally:
+        learned.close()
+
+
 def _edit_count(settings: Settings, lm: ListMatch) -> int:
     if not lm.key:
         return 0
@@ -815,6 +829,14 @@ def run(settings: Settings, native: bool = False, host: str = "127.0.0.1", port:
                     ui.label(note).classes("text-sm text-gray-500")
                     ui.button("Forget edits", icon="history", on_click=lambda: forget_edits(lm, box)) \
                         .props("flat dense color=negative")
+            for label, series, year, number in _replacements_in(settings, lm):
+                n = sum(1 for r in lm.rows if (r.entry.note or "") == f"replaces {label}")
+                with ui.row().classes("items-center gap-2"):
+                    ui.label(f"{label} is replaced by {n} line{'s' if n != 1 else ''} you remembered (in every "
+                             "list that has it).").classes("text-sm text-gray-500")
+                    ui.button("Forget replacement", icon="history",
+                              on_click=lambda label=label, key=(series, year, number): forget_replacement(lm, box, label, key)) \
+                        .props("flat dense color=negative")
             with ui.row().classes("w-full items-center no-wrap gap-2"):
                 name_box = ui.input("List name (file name for the .cbl)", value=list_name(lm))                     .classes("grow").props("dense outlined")
                 ui.label(".cbl").classes("text-sm text-gray-500")
@@ -1170,7 +1192,8 @@ def run(settings: Settings, native: bool = False, host: str = "127.0.0.1", port:
             with dialogs_home, ui.dialog().props("no-backdrop-dismiss") as dialog, ui.card().classes("w-[34rem] max-w-full gap-3"):
                 ui.label("Forget your edits to this list?").classes("text-lg font-semibold")
                 ui.label(f"The {saved} saved edit(s) (deleted rows and added lines) are removed and the list is "
-                         "matched again as the page has it. Picks and replacements you remembered stay.") \
+                         "matched again as the page has it. Picks you remembered stay, and so do replacements "
+                         "(each has its own Forget replacement button).") \
                     .classes("text-sm")
                 with ui.row().classes("gap-2"):
                     go_btn = ui.button("Forget edits", color="negative")
@@ -1197,6 +1220,36 @@ def run(settings: Settings, native: bool = False, host: str = "127.0.0.1", port:
                     redraw(fresh, box)
 
                 go_btn.on_click(do_forget)
+            dialog.on_value_change(lambda e: None if e.value else dialog.delete())
+            dialog.open()
+
+        def forget_replacement(lm: ListMatch, box, label: str, key: tuple):
+            """Stop swapping `label` for the lines you remembered, and match the list again."""
+            with dialogs_home, ui.dialog().props("no-backdrop-dismiss") as dialog, \
+                    ui.card().classes("w-[34rem] max-w-full gap-3"):
+                ui.label(f"Forget the replacement for {label}?").classes("text-lg font-semibold")
+                ui.label(f"{label} comes back as one line, in this list and every other list that has it. "
+                         "You can replace it again from its row.").classes("text-sm")
+                with ui.row().classes("gap-2"):
+                    go_btn = ui.button("Forget replacement", color="negative")
+                    ui.button("Cancel", on_click=dialog.close).props("flat")
+
+                async def go():
+                    go_btn.disable()
+                    learned = LearnedDB(settings.learned_path)
+                    try:
+                        learned.forget_replacement(*key)
+                    finally:
+                        learned.close()
+                    fresh = (await background.io_bound(_match_all, settings, [lm.parsed], state.get("years"),
+                                                       state.get("source", "")))[0]
+                    fresh.name, fresh.cbl_file = lm.name, lm.cbl_file
+                    state["matches"][state["matches"].index(lm)] = fresh
+                    ui.notify(f"Forgot the replacement: {label} is back as one line.")
+                    dialog.close()
+                    redraw(fresh, box)
+
+                go_btn.on_click(go)
             dialog.on_value_change(lambda e: None if e.value else dialog.delete())
             dialog.open()
 

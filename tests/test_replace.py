@@ -81,3 +81,15 @@ def test_replacement_rows_are_not_flagged_out_of_place(matcher):
     lm.replace_row(1, sub)
     assert out_of_place(lm) == {}
     assert [p.kind for p in check_list(lm).problems if p.kind in ("time_jump", "out_of_place")] == []
+
+
+def test_read_buttons_in_pasted_lists_are_skipped(learned):
+    # Copied from Marvel Guides, each issue comes with its "Mark ... as read" button.
+    text = ("X-Men Vol. 2 #200 (2007)\nRead\n\nMark Uncanny X-Men #488 as read\nUncanny X-Men #488 (2007)\n"
+            "Read\nMark X-Factor Vol. 3 #21 as unread")
+    assert [l.text for l in replacement_lines(text)] == ["X-Men Vol. 2 #200 (2007)", "Uncanny X-Men #488 (2007)"]
+    learned.save_replacement("X-Men: Endangered Species", None, "1", text)
+    pl = parse_text("X-Men: Endangered Species #1").lists[0]
+    assert len(apply_replacements(pl, learned).entries) == 2
+    assert learned.forget_replacement("X-Men: Endangered Species", None, "1") == 1
+    assert apply_replacements(pl, learned) is pl

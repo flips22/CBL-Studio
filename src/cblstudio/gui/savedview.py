@@ -11,11 +11,21 @@ from nicegui import run as background, ui
 
 from ..config import Settings
 from ..core.github import GitHub, GitHubError
+from ..core.learned import LearnedDB
 from ..core.savedlists import SavedList, open_saved
 from .theme import full_text_tooltips
 
 FILTERS = {"all": "All", "incomplete": "Incomplete", "progress": "In progress", "exported": "Exported",
            "shared": "Pull requests"}
+
+
+def _edit_count(learned_path, key: str) -> int:
+    """How many saved edits (deleted rows, added lines) a list has."""
+    learned = LearnedDB(learned_path)
+    try:
+        return len(learned.list_edits(key))
+    finally:
+        learned.close()
 
 
 def _when(stamp: str) -> str:
@@ -163,11 +173,39 @@ def saved_lists_panel(settings: Settings, dialogs_home, on_open: Callable[[Saved
                 await on_open(s)
 
             def forget():
-                with open_saved(settings.learned_path) as saved:
-                    saved.forget(key)
-                ui.notify("Removed from saved lists. Your learned matches and list edits stay.")
-                dialog.close()
-                draw()
+                n = _edit_count(settings.learned_path, key)
+                with dialogs_home, ui.dialog().props("no-backdrop-dismiss") as confirm,                         ui.card().classes("w-[34rem] max-w-full gap-3"):
+                    ui.label(f"Forget {s.file_name or s.title}?").classes("text-lg font-semibold")
+                    ui.label("It's removed from this tab. Nothing is deleted on GitHub, and the matches "
+                             "you picked by hand (Learned matches) stay.").classes("text-sm")
+                    edits = ui.checkbox(f"Also forget my {n} edit{'s' if n != 1 else ''} to this list (deleted rows "
+                                        "and added lines), so it starts from scratch next time", value=True)
+                    edits.visible = n > 0
+                    with ui.row().classes("gap-2"):
+                        go_btn = ui.button("Forget", icon="delete", color="negative")
+                        ui.button("Cancel", on_click=confirm.close).props("flat")
+
+                def go():
+                    with open_saved(settings.learned_path) as saved:
+                        saved.forget(key)
+                    dropped = 0
+                    if n and edits.value:
+                        learned = LearnedDB(settings.learned_path)
+                        try:
+                            dropped = learned.forget_list_edits(key)
+                        finally:
+                            learned.close()
+                    ui.notify("Removed from saved lists" + (f" and forgot {dropped} edit(s): it starts from "
+                                                            "scratch next time" if dropped else "")
+                              + (". Its edits stay and come back when you open it again." if n and not dropped
+                                 else "."))
+                    confirm.close()
+                    dialog.close()
+                    draw()
+
+                go_btn.on_click(go)
+                confirm.on_value_change(lambda e: None if e.value else confirm.delete())
+                confirm.open()
 
             with ui.row().classes("w-full items-center gap-2 mt-2"):
                 ui.button("Open list", icon="open_in_new", on_click=open_it) \

@@ -32,6 +32,10 @@ _GENERIC_SUFFIX_RE = re.compile(
     r"\s*(?:event\s+)?(?:full\s+|complete\s+)?reading order(?:\s*(?:&|and)?\s*checklist)?(?:\s+guide)?\s*$", re.I)
 
 
+# Marvel Guides' buttons beside each issue, picked up when its list is copied and pasted.
+_READ_BUTTON_RE = re.compile(r"^(?:mark\s.+\sas\s+(?:un)?read|(?:un)?read|mark\s+as\s+(?:un)?read)\s*$", re.I)
+
+
 def list_title(heading: str, page_title: str) -> str:
     """"Death Spiral reading order" -> "Death Spiral"; "Reading Order & Checklist" -> the page title."""
     name = _GENERIC_SUFFIX_RE.sub("", heading).strip(" :-")
@@ -47,6 +51,8 @@ def classify(raw: str, hint: str = "text") -> ParsedLine:
     if not t:
         return ParsedLine(raw, "skipped", "blank")
 
+    if _READ_BUTTON_RE.match(t):  # a site's "Mark X #1 as read" button, copied with the list
+        return ParsedLine(raw, "skipped", "read button")
     m = PART_RE.match(t)
     if m and "#" not in t:
         return ParsedLine(raw, "heading", series=f"{m.group(1)}|{m.group(2).strip()}")

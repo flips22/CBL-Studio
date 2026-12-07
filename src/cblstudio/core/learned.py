@@ -120,6 +120,12 @@ class LearnedDB:
             (norm_name(series), year or 0, number, name, lines.strip(), datetime.now().isoformat(timespec="seconds")))
         self.db.commit()
 
+    def forget_replacement(self, series: str, year: int | None, number: str) -> int:
+        n = self.db.execute("DELETE FROM replacement WHERE norm = ? AND year = ? AND number = ?",
+                            (norm_name(series), year or 0, number)).rowcount
+        self.db.commit()
+        return n
+
     def replacement_for(self, series: str, year: int | None, number: str) -> str | None:
         row = self.db.execute("SELECT lines FROM replacement WHERE norm = ? AND year = ? AND number = ?",
                               (norm_name(series), year or 0, number)).fetchone()
