@@ -339,3 +339,63 @@ def appearances_list(name: str, found: list[Appearance]):
         Book(series=a.volume.name, number=a.number, volume=str(a.volume.start_year or ""),
              year=a.cover_date[:4] if a.cover_date[:4].isdigit() else "", series_id=a.volume.id, issue_id=a.issue_id)
         for a in found])
+
+
+def refresh_credits_volumes(cv: LocalCV, volume_ids) -> None:
+    """Bring these volumes' credits in cblstudio-credits.db up to date with localcv.db (after
+    issues were added to it here), and record that it matches localcv.db again. Only for a
+    credits index that matched localcv.db before the change."""
+    cols = {r[1] for r in cv.db.execute("PRAGMA table_info(cv_issue)")}
+    char_col = "character_credits" if "character_credits" in cols else "NULL"
+    person_col = "person_credits" if "person_credits" in cols else "NULL"
+    with closing(sqlite3.connect(credits_path(cv))) as out, out:
+        touched: dict[str, set[int]] = {"character": set(), "person": set()}
+        names: dict[str, dict[int, str]] = {"character": {}, "person": {}}
+        for vid in dict.fromkeys(volume_ids):
+            for kind, col in (("character", "character_id"), ("person", "person_id")):
+                touched[kind].update(r[0] for r in out.execute(
+                    f"SELECT {col} FROM {kind}_volume WHERE volume_id = ?", (vid,)))
+                out.execute(f"DELETE FROM {kind}_volume WHERE volume_id = ?", (vid,))
+            chars: Counter = Counter()
+            people: Counter = Counter()
+            roles: dict[int, set[str]] = defaultdict(set)
+            years: dict[tuple, Counter] = defaultdict(Counter)
+            for cover, ctext, ptext in cv.db.execute(
+                    f"SELECT cover_date, {char_col}, {person_col} FROM cv_issue WHERE volume_id = ?", (vid,)):
+                year = _year(cover)
+                for c in _credits(ctext):
+                    cid = c.get("id")
+                    if isinstance(cid, int):
+                        chars[cid] += 1
+                        if year:
+                            years[("c", cid)][year] += 1
+                        names["character"].setdefault(cid, c.get("name") or "")
+                seen = set()
+                for p in _credits(ptext):
+                    pid = p.get("id")
+                    if isinstance(pid, int):
+                        if pid not in seen:
+                            people[pid] += 1
+                            seen.add(pid)
+                            if year:
+                                years[("p", pid)][year] += 1
+                        roles[pid].update(_roles(p.get("role")))
+                        names["person"].setdefault(pid, p.get("name") or "")
+            out.executemany("INSERT INTO character_volume VALUES (?,?,?,?)",
+                            [(cid, vid, n, _years_text(years.get(("c", cid)))) for cid, n in chars.items()])
+            out.executemany("INSERT INTO person_volume VALUES (?,?,?,?,?)",
+                            [(pid, vid, n, ", ".join(sorted(roles[pid])), _years_text(years.get(("p", pid))))
+                             for pid, n in people.items()])
+            touched["character"].update(chars)
+            touched["person"].update(people)
+        for kind, col in (("character", "character_id"), ("person", "person_id")):
+            for i in touched[kind]:
+                vols, issues = out.execute(
+                    f"SELECT COUNT(*), COALESCE(SUM(issues), 0) FROM {kind}_volume WHERE {col} = ?", (i,)).fetchone()
+                row = out.execute(f"SELECT name FROM {kind} WHERE id = ?", (i,)).fetchone()
+                name = (row[0] if row and row[0] else names[kind].get(i, ""))
+                if vols:
+                    out.execute(f"INSERT OR REPLACE INTO {kind} VALUES (?,?,?,?)", (i, name, vols, issues))
+                else:
+                    out.execute(f"DELETE FROM {kind} WHERE id = ?", (i,))
+        out.executemany("INSERT OR REPLACE INTO meta VALUES (?,?)", cv.source_stamp())

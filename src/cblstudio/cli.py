@@ -46,6 +46,11 @@ def cmd_index(args, settings: Settings) -> None:
 
     if not settings.localcv_path:
         sys.exit("Set localcv_path in cblstudio.toml (copy cblstudio.example.toml) or pass --localcv.")
+    from .core import cvadd
+
+    if cvadd.missing_issues(settings):
+        res = cvadd.reinject(settings)
+        print(f"Put back {len(res.written['issue'])} issue(s) you added in Data management.")
     cv = LocalCV(settings.localcv_path, settings.resolved_index_path)
     if not args.no_issue_index and not cv.has_issue_index():
         print("Adding an index on cv_issue(volume_id) in localcv.db ...")
@@ -60,6 +65,50 @@ def cmd_index(args, settings: Settings) -> None:
         chars, people = build_credits(cv, progress=lambda d, t: print(f"  {d:,} of {t:,} issues", end="\r"))
         print(f"\nIndexed credits for {chars:,} characters and {people:,} people.")
     cv.close()
+
+
+def _say(text: str) -> None:
+    """Print, with characters the console can't show replaced (Windows consoles are often cp1252)."""
+    enc = getattr(sys.stdout, "encoding", None) or "utf-8"
+    print(text.encode(enc, "replace").decode(enc))
+
+
+def cmd_addissue(args, settings: Settings) -> None:
+    from .core import cvadd
+
+    if not settings.localcv_path:
+        sys.exit("Set localcv_path in cblstudio.toml (copy cblstudio.example.toml) or pass --localcv.")
+    if args.reinject:
+        missing = cvadd.missing_issues(settings)
+        res = cvadd.reinject(settings)
+        print(f"Put back {len(res.written['issue'])} of {len(missing)} missing issue(s), "
+              f"{len(res.written['volume'])} volume(s), {len(res.written['publisher'])} publisher(s).")
+        return
+    if args.forget:
+        for iid in cvadd.parse_ids(" ".join(args.ids)):
+            n = cvadd.forget_issue(settings.learned_path, iid)
+            print(f"4000-{iid}: {'no longer put back' if n else 'not one you added'}")
+        return
+    if not args.ids:
+        rows = cvadd.kept_issues(settings)
+        for r in rows:
+            _say(f"4000-{r['id']}  {r['issue']}  {r['cover_date']}  added {r['added']}"
+                 f"{'' if r['in_localcv'] else '  (missing from localcv.db)'}")
+        print(f"{len(rows)} issue(s) added by hand.")
+        return
+    try:
+        ids = cvadd.parse_ids(" ".join(args.ids))
+    except ValueError as e:
+        sys.exit(str(e))
+    key = args.api_key or settings.comicvine_api_key
+    if not key:
+        sys.exit("Needs your ComicVine API key: [comicvine] api_key in cblstudio.toml, "
+                 "CBLSTUDIO_COMICVINE_API_KEY, or --api-key.")
+    for a in cvadd.add_issues(settings, key, ids, progress=lambda t: print(f"  {t}", end="\r")):
+        print(" " * 70, end="\r")
+        _say(f"4000-{a.issue_id}: {a.error}" if a.error else
+             f"4000-{a.issue_id}: {a.label} {'added' if a.new else 'updated'}"
+             f"{' (with its volume)' if a.new_volume else ''}")
 
 
 def cmd_seed(args, settings: Settings) -> None:
@@ -267,6 +316,16 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("second", help="e.g. your fixed version")
     p.add_argument("--rows", action="store_true", help="also list every differing row, side by side")
     p.set_defaults(func=cmd_compare)
+
+    p = sub.add_parser("addissue", help="add issues localcv.db is missing, from ComicVine (Data management)")
+    p.add_argument("ids", nargs="*", help="issue ids: 12345, 4000-12345 or the issue's ComicVine address; "
+                                          "none lists the issues added so far")
+    p.add_argument("--api-key", help="your ComicVine API key (default: [comicvine] api_key)")
+    p.add_argument("--reinject", action="store_true",
+                   help="put the issues added so far into localcv.db where it doesn't have them "
+                        "(after downloading a new one; `index` does this too)")
+    p.add_argument("--forget", action="store_true", help="stop putting these issues back")
+    p.set_defaults(func=cmd_addissue)
 
     p = sub.add_parser("benchmark", help="measure accuracy against verified .cbl files")
     p.add_argument("cbl_dir")

@@ -37,5 +37,6 @@ services:
       # or the service name if Mylar runs in the same compose file.
       CBLSTUDIO_MYLAR_URL: ${CBLSTUDIO_MYLAR_URL:-}
       CBLSTUDIO_MYLAR_API_KEY: ${CBLSTUDIO_MYLAR_API_KEY:-}
+      CBLSTUDIO_COMICVINE_API_KEY: ${CBLSTUDIO_COMICVINE_API_KEY:-}
     extra_hosts:
       - "host.docker.internal:host-gateway"

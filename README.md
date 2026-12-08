@@ -86,7 +86,7 @@ minutes; `docker compose logs -f` shows the progress. `learned.db`, exported lis
   forward the port to the internet; use a VPN such as Tailscale or WireGuard.
 - **This computer only**: publish `127.0.0.1:8080:8080` instead of `8080:8080` in
   `compose.yaml`. Then `CBLSTUDIO_NO_PASSWORD=1` lets it start without a password.
-- **Secrets** (`CBLSTUDIO_PASSWORD`, `GITHUB_TOKEN`, `CBLSTUDIO_MYLAR_API_KEY`) go in
+- **Secrets** (`CBLSTUDIO_PASSWORD`, `GITHUB_TOKEN`, `CBLSTUDIO_MYLAR_API_KEY`, `CBLSTUDIO_COMICVINE_API_KEY`) go in
   the `.env` file next to `compose.yaml`, which git ignores.
 
 **Folders.** Inside the container everything is under `/data` (`./data` on your
@@ -482,6 +482,34 @@ issues before 2000). The file goes to the output folder and is downloaded by the
 browser too. It reads those volumes' issues from localcv.db, so it takes a second
 or two (about 3 seconds for Spider-Man's 18,000 issues).
 
+## Data management: issues localcv.db is missing
+
+The daily updates of localcv.db sometimes miss an issue that ComicVine has. On the
+**Data management** tab, type its ComicVine id (`12345`, `4000-12345` or the issue's
+address; several at once is fine) and your own ComicVine API key
+([comicvine.gamespot.com/api](https://comicvine.gamespot.com/api/)), then click **Add
+from ComicVine**. The issue is fetched and written into localcv.db, with its volume
+(and the volume's publisher when localcv.db doesn't have it); the volume's issue count
+is counted again. The search and credits indexes are updated for that volume, so
+matching finds the issue straight away. The key is remembered in `cblstudio.toml`
+under `[comicvine] api_key` (or set `CBLSTUDIO_COMICVINE_API_KEY`).
+
+What ComicVine sent is also kept in learned.db, so a **newly downloaded localcv.db**
+can get the same issues back without asking ComicVine again: the tab shows which
+ones it's missing, and **Put back** writes them. Rebuilding the indexes (the banner,
+or `cblstudio index`) puts them back first, on its own. Rows the new localcv.db
+already has are never replaced. **Forget selected** stops putting an issue back
+(localcv.db keeps it). From the command line:
+
+```powershell
+uv run cblstudio addissue 4000-123456 4000-654321
+uv run cblstudio addissue
+uv run cblstudio addissue --reinject
+uv run cblstudio addissue --forget 4000-123456
+```
+
+(`addissue` with no ids lists the issues added so far.)
+
 ## Measure accuracy
 
 ```powershell
@@ -502,6 +530,7 @@ src/cblstudio/
     parsers/       pasted text, HTML pages (site layouts), URL fetch, CBL files to edit,
                    CBRO event links (events.py)
     localcv.py     localcv.db access + cblstudio-index.db search index
+    cvadd.py       Data management: issues fetched from ComicVine into localcv.db, kept and put back
     learned.py     learned matches (seeded from CBL-ReadingLists, plus your fixes) and saved list edits
     listedits.py   deleted and added rows: list keys, row names, replay
     github.py      GitHub API: fork, branch, commit, pull request
@@ -523,6 +552,7 @@ src/cblstudio/
   gui/reviewtable.py chart, table and Mylar buttons they share
   gui/savedview.py the Saved lists tab
   gui/blacklist.py the publisher blacklist window
+  gui/datamgmt.py  the Data management tab
   gui/indexbanner.py the "rebuild indexes" banner
   gui/theme.py     light/dark switch, chart colors, table tooltips
   gui/auth.py      login page and the password check in front of every page

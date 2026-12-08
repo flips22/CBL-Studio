@@ -2,7 +2,8 @@
 # Relative paths are resolved from the folder that holds this file.
 
 # The ComicVine dump. CBL Studio only reads it, except that `cblstudio index`
-# adds one index on cv_issue(volume_id) to speed up issue lookups.
+# adds one index on cv_issue(volume_id) to speed up issue lookups, and Data management
+# writes the issues you add from ComicVine into it.
 localcv_path = "data/localcv.db"
 
 # Search index built by `cblstudio index`. Rebuild it after refreshing localcv.db.
@@ -66,3 +67,9 @@ series_blacklist = [137835, 147775, 89852, 96070, 78862, 58231, 50923]
 # in the environment works too and keeps it out of this file.
 # token = "ghp_..."
 # repo = "DieselTech/CBL-ReadingLists"
+
+[comicvine]
+# Your own ComicVine API key (comicvine.gamespot.com/api), for Data management: it adds
+# an issue localcv.db is missing, fetched from ComicVine. You can also type it there.
+# api_key = "your ComicVine API key"
+# (or set CBLSTUDIO_COMICVINE_API_KEY, which wins over this)

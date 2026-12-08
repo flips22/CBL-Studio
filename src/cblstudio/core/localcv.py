@@ -41,6 +41,15 @@ def _chunks(ids: list[int], size: int = 500) -> Iterable[list[int]]:
 
 
 
+def _index_row(vid, name, start, n, pub, aliases) -> tuple[tuple, list[tuple]]:
+    """A volume's row in the search index, and its alias rows."""
+    norm = norm_name(name or "")
+    alias_list = _split_aliases(aliases)
+    alias_norms = [a for a in dict.fromkeys(norm_name(a) for a in alias_list) if a and a != norm]
+    return ((vid, name or "", norm, _int(start), _int(n) or 0, pub or "", "\n".join(alias_list),
+             " | ".join([norm, *alias_norms])), [(vid, a) for a in alias_norms])
+
+
 def source_changed(meta: dict, path: Path) -> bool:
     """True when localcv.db isn't the file an index was built from.
 
@@ -99,7 +108,7 @@ class LocalCV:
         return False
 
     def add_issue_index(self) -> None:
-        """Create an index on cv_issue(volume_id). This is the only write to localcv.db."""
+        """Create an index on cv_issue(volume_id). (The other write to localcv.db is cvadd's.)"""
         with closing(sqlite3.connect(self.path)) as rw, rw:
             rw.execute("CREATE INDEX IF NOT EXISTS cblstudio_issue_volume ON cv_issue(volume_id)")
 
@@ -128,13 +137,10 @@ class LocalCV:
         )
         count = 0
         batch, alias_batch = [], []
-        for vid, name, start, n, pub, aliases in rows:
-            norm = norm_name(name or "")
-            alias_list = _split_aliases(aliases)
-            alias_norms = [a for a in dict.fromkeys(norm_name(a) for a in alias_list) if a and a != norm]
-            alias_batch.extend((vid, a) for a in alias_norms)
-            batch.append((vid, name or "", norm, _int(start), _int(n) or 0, pub or "", "\n".join(alias_list),
-                          " | ".join([norm, *alias_norms])))
+        for row in rows:
+            vol_row, alias_rows = _index_row(*row)
+            alias_batch.extend(alias_rows)
+            batch.append(vol_row)
             if len(batch) >= 5000:
                 out.executemany("INSERT INTO volume VALUES (?,?,?,?,?,?,?,?)", batch)
                 out.executemany("INSERT INTO alias VALUES (?,?)", alias_batch)
@@ -165,6 +171,36 @@ class LocalCV:
         self.idx = sqlite3.connect(self.index_path)
         self.has_fts = bool(self.idx.execute("SELECT 1 FROM sqlite_master WHERE name='volume_fts'").fetchone())
         return count
+
+    def refresh_index_volumes(self, ids: Iterable[int]) -> None:
+        """Bring these volumes' rows in the search index up to date with localcv.db (after
+        issues were added to it here), and record that the index matches localcv.db again.
+        Only for an index that matched localcv.db before the change."""
+        if not self.idx:
+            return
+        ids = list(dict.fromkeys(ids))
+        alias_col = "v.aliases" if self._has_aliases_column() else "NULL"
+        for vid in ids:
+            row = self.db.execute(
+                f"""SELECT v.id, v.name, v.start_year, v.count_of_issues, p.name, {alias_col}
+                    FROM cv_volume v LEFT JOIN cv_publisher p ON v.publisher_id = p.id WHERE v.id = ?""",
+                (vid,)).fetchone()
+            self.idx.execute("DELETE FROM alias WHERE volume_id = ?", (vid,))
+            if self.has_fts:
+                old = self.idx.execute("SELECT search FROM volume WHERE id = ?", (vid,)).fetchone()
+                if old:
+                    self.idx.execute("INSERT INTO volume_fts(volume_fts, rowid, search) VALUES('delete', ?, ?)",
+                                     (vid, old[0]))
+            self.idx.execute("DELETE FROM volume WHERE id = ?", (vid,))
+            if not row:
+                continue
+            vol_row, alias_rows = _index_row(*row)
+            self.idx.execute("INSERT INTO volume VALUES (?,?,?,?,?,?,?,?)", vol_row)
+            self.idx.executemany("INSERT INTO alias VALUES (?,?)", alias_rows)
+            if self.has_fts:
+                self.idx.execute("INSERT INTO volume_fts(rowid, search) VALUES(?, ?)", (vid, vol_row[-1]))
+        self.idx.executemany("INSERT OR REPLACE INTO meta VALUES (?,?)", self.source_stamp())
+        self.idx.commit()
 
     def _has_aliases_column(self) -> bool:
         return any(r[1] == "aliases" for r in self.db.execute("PRAGMA table_info(cv_volume)"))

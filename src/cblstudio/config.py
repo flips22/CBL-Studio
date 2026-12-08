@@ -35,6 +35,7 @@ class Settings:
     sites: dict[str, str] = field(default_factory=dict)  # extra site abbreviations: domain -> "MG"
     mylar_url: str = ""  # e.g. http://mylar:8090/  (Year in Review compares against it)
     mylar_api_key: str = ""
+    comicvine_api_key: str = ""  # Data management: add issues localcv.db is missing
     github_token: str = ""  # for sharing lists as pull requests; GITHUB_TOKEN overrides it
     github_repo: str = SHARE_REPO
     github_api: str = "https://api.github.com"
@@ -75,6 +76,7 @@ def _env(settings: Settings) -> Settings:
     settings.github_token = (os.environ.get("GITHUB_TOKEN") or settings.github_token).strip()
     settings.mylar_url = (os.environ.get("CBLSTUDIO_MYLAR_URL") or settings.mylar_url).strip()
     settings.mylar_api_key = (os.environ.get("CBLSTUDIO_MYLAR_API_KEY") or settings.mylar_api_key).strip()
+    settings.comicvine_api_key = (os.environ.get("CBLSTUDIO_COMICVINE_API_KEY") or settings.comicvine_api_key).strip()
     settings.password = os.environ.get("CBLSTUDIO_PASSWORD") or settings.password  # spaces count in a password
     return settings
 
@@ -108,6 +110,7 @@ def load_settings(path: Path | None = None) -> Settings:
         sites={str(k): str(v) for k, v in raw.get("sites", {}).items()},
         mylar_url=str(raw.get("mylar", {}).get("url", "")),
         mylar_api_key=str(raw.get("mylar", {}).get("api_key", "")),
+        comicvine_api_key=str(raw.get("comicvine", {}).get("api_key", "")),
         github_token=str(gh.get("token", "")),
         github_repo=str(gh.get("repo", "") or SHARE_REPO),
         github_api=str(gh.get("api_url", "") or "https://api.github.com"),
@@ -175,5 +178,28 @@ def save_publisher_blacklist(settings: Settings, names: list[str]) -> Path:
     tomllib.loads(text)  # never write a file the app can't read back
     path.write_text(text, encoding="utf-8")
     settings.matching.publisher_blacklist = names
+    settings.source = path
+    return path
+
+
+def save_comicvine_key(settings: Settings, key: str) -> Path:
+    """Write [comicvine] api_key into cblstudio.toml (the rest of the file stays as it is)."""
+    key = key.strip()
+    path = settings.source or Path(CONFIG_NAME)
+    text = path.read_text(encoding="utf-8") if path.is_file() else ""
+    line = f"api_key = {json.dumps(key)}"
+    section = re.search(r"(?m)^\[comicvine\]\s*$", text)
+    if section:
+        nxt = re.search(r"(?m)^\[", text[section.end():])
+        end = section.end() + (nxt.start() if nxt else len(text) - section.end())
+        body = text[section.end():end]
+        m = re.search(r"(?m)^\s*api_key\s*=.*$", body)
+        body = body[:m.start()] + "\n" + line + body[m.end():] if m else "\n" + line + body
+        text = text[:section.end()] + body + text[end:]
+    else:
+        text = text.rstrip("\n") + ("\n\n" if text else "") + f"[comicvine]\n{line}\n"
+    tomllib.loads(text)  # never write a file the app can't read back
+    path.write_text(text, encoding="utf-8")
+    settings.comicvine_api_key = key
     settings.source = path
     return path

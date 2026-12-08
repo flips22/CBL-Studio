@@ -30,6 +30,7 @@ from .reviewtable import _mylar_add, mylar_client
 from .blacklist import Blacklist
 from .indexbanner import index_banner
 from .compareview import compare_dialog
+from .datamgmt import data_management_panel
 from .savedview import saved_lists_panel
 from .weekreview import week_review_panel
 from .yearreview import credits_review_panel, year_review_panel
@@ -2133,6 +2134,7 @@ def run(settings: Settings, native: bool = False, host: str = "127.0.0.1", port:
                 people_tab = ui.tab("People")
                 chars_tab = ui.tab("Characters")
                 saved_tab = ui.tab("Saved lists")
+                data_tab = ui.tab("Data management")
             with ui.tab_panels(tabs, value=lists_tab).classes("w-full"):
                 with ui.tab_panel(lists_tab).classes("gap-4 px-0"):
                     src = ui.toggle({"url": "Web page", "text": "Paste text", "html": "HTML file", "cbl": "CBL file"},
@@ -2194,6 +2196,8 @@ def run(settings: Settings, native: bool = False, host: str = "127.0.0.1", port:
                     credits_review_panel(settings, dialogs_home, "character", blacklist)
                 with ui.tab_panel(saved_tab).classes("gap-4 px-0"):
                     redraw_saved = saved_lists_panel(settings, dialogs_home, reopen)
+                with ui.tab_panel(data_tab).classes("gap-4 px-0"):
+                    data_management_panel(settings)
             tabs.on_value_change(lambda e: redraw_saved() if e.value == "Saved lists" or e.value is saved_tab else None)
 
     ui.run(title="CBL Studio", native=native, host=host, port=port, reload=False, show=show and not native,

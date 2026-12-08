@@ -7,20 +7,26 @@ from nicegui import run as background, ui
 
 from ..config import Settings
 from ..core import credits as cr
+from ..core import cvadd
 from ..core.localcv import LocalCV
 
 
-def index_status(settings: Settings) -> tuple[bool, str]:
-    """(search index out of date or missing, credits index status: ok / missing / old / stale)."""
+def index_status(settings: Settings) -> tuple[bool, str, int]:
+    """(search index out of date or missing, credits index status: ok / missing / old / stale,
+    issues you added in Data management that localcv.db doesn't have)."""
     cv = LocalCV(settings.localcv_path, settings.resolved_index_path)
     try:
-        return cv.index_is_stale(), cr.credits_status(cv)
+        return cv.index_is_stale(), cr.credits_status(cv), len(cvadd.missing_issues(settings))
     finally:
         cv.close()
 
 
 def rebuild(settings: Settings, progress) -> tuple[int, int, int]:
-    """What `cblstudio index` does: search index, then credits. Returns (volumes, characters, people)."""
+    """What `cblstudio index` does: the issues you added put back, search index, then credits.
+    Returns (volumes, characters, people)."""
+    if cvadd.missing_issues(settings):
+        progress("Putting back the issues you added in Data management")
+        cvadd.reinject(settings)
     cv = LocalCV(settings.localcv_path, settings.resolved_index_path)
     try:
         if not cv.has_issue_index():
@@ -47,18 +53,21 @@ def index_banner(settings: Settings) -> None:
 
     async def check():
         try:
-            search_stale, credits = await background.io_bound(index_status, settings)
+            search_stale, credits, missing = await background.io_bound(index_status, settings)
         except Exception:  # a missing or unreadable localcv.db is reported where it's used
             return
-        if not search_stale and credits == "ok":
+        if not search_stale and credits == "ok" and not missing:
             return
         parts = []
         if search_stale:
             parts.append("matching may miss series added since")
         if credits != "ok":
             parts.append("the People and Characters tabs won't include new credits")
-        label.text = ("localcv.db has changed since the indexes were built, so " + " and ".join(parts)
-                      + ". Rebuilding takes a couple of minutes; avoid matching while it runs.")
+        added = (f"{missing} issue(s) you added in Data management aren't in localcv.db; rebuilding puts "
+                 "them back first. ") if missing else ""
+        label.text = (("localcv.db has changed since the indexes were built, so " + " and ".join(parts) + ". "
+                       if parts else "") + added
+                      + "Rebuilding takes a couple of minutes; avoid matching while it runs.")
         banner.visible = True
 
     async def run():
