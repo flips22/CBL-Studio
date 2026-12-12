@@ -8,11 +8,15 @@ from nicegui import run as background, ui
 
 from ..config import Settings
 from ..core.mylar import HAVE, ListCheck, MylarError, check_list
+from ..core import releases as rel
 from ..core.weekreview import WeekIssue, load_week, week_label, week_start
 from ..core.yearreview import DEFAULT_PUBLISHERS
 from .reviewtable import _mylar_add, mylar_client
 from .yearreview import _publishers, _types_box, _with_cv
 from .theme import full_text_tooltips
+
+# Statuses of issues in a volume Mylar tracks: these open the volume in Mylar.
+LINKED = {"wanted", "snatched", "downloaded", "archived"}
 
 STATUS_CLASSES = {
     "mylar-have": "['downloaded','archived'].includes((x || '').toLowerCase())",
@@ -45,7 +49,9 @@ def week_review_panel(settings: Settings, dialogs_home) -> None:
         ui.label("Set localcv_path in cblstudio.toml to use Week in Review.").classes("text-red-800")
         return
     has_mylar = bool(settings.mylar_url and settings.mylar_api_key)
-    st: dict = {"start": week_start(date.today()), "issues": [], "check": None, "loaded": False}
+    mylar = mylar_client(settings)
+    st: dict = {"start": week_start(date.today()), "issues": [], "check": None, "loaded": False,
+                "released": {}, "unmatched": [], "releases": False}
 
     ui.label("Every issue released in one week (Monday to Sunday, by ComicVine's store date), from the "
              "publishers you choose, and its status in Mylar.").classes("text-sm text-gray-500")
@@ -72,6 +78,9 @@ def week_review_panel(settings: Settings, dialogs_home) -> None:
                 ui.icon("event").on("click", menu.open).classes("cursor-pointer")
         ui.button("This week", on_click=lambda: jump(date.today())).props("flat dense no-caps")
         ui.space()
+        releases_only = ui.switch("Releases only").props("dense") \
+            .tooltip("Only issues in this week's weekly pack (Weekly releases, on the Data management tab)")
+        releases_only.visible = False
         missing_only = ui.switch("Missing only").props("dense") \
             .tooltip("Only issues you don't have: not Downloaded or Archived in Mylar")
         spinner = ui.spinner(size="md")
@@ -84,6 +93,13 @@ def week_review_panel(settings: Settings, dialogs_home) -> None:
     def kept() -> list[WeekIssue]:
         types = set(types_box.value or [])
         return [i for i in st["issues"] if i.type in types]
+
+    def release_label(issue_id: int) -> str:
+        week = st["released"].get(issue_id)
+        if not week:
+            return ""
+        in_week = st["start"].isoformat() <= week <= (st["start"] + timedelta(days=6)).isoformat()
+        return "Yes" if in_week else week
 
     def status(i: WeekIssue) -> str:
         check = st["check"]
@@ -103,6 +119,16 @@ def week_review_panel(settings: Settings, dialogs_home) -> None:
             left_out = len(st["issues"]) - len(shown)
             ui.label(f"{len(shown)} issue{'s' if len(shown) != 1 else ''}"
                      + (f" ({left_out} more left out by type)" if left_out else "")).classes("text-sm font-semibold")
+            if st["releases"]:
+                n_rel = sum(1 for i in shown if i.id in st["released"])
+                ui.label(f"{n_rel} in the weekly pack").classes("text-sm font-semibold")
+                if st["unmatched"]:
+                    titles = "\n".join(f"{r['grp']}{' · ' + r['label'] if r['label'] else ''}: {r['title']}"
+                                       for r in st["unmatched"])
+                    ui.label(f"· {len(st['unmatched'])} pack title{'s' if len(st['unmatched']) != 1 else ''} "
+                             "not matched to an issue").classes("text-sm text-gray-500 cursor-help") \
+                        .tooltip(titles + "\n\nPick their issues under Weekly releases on the Data management tab.") \
+                        .props('content-style="white-space: pre-line"')
             if st["check"] is not None:
                 counts: dict[str, int] = {}
                 for s in statuses.values():
@@ -142,8 +168,12 @@ def week_review_panel(settings: Settings, dialogs_home) -> None:
                 "type": i.type,
                 "cover": i.cover_date,
                 "mylar": statuses[i.id],
+                "mylar_url": mylar.view_url(i.volume_id)
+                if mylar and statuses[i.id].lower() in LINKED else "",
+                "release": release_label(i.id),
                 "url": i.url,
-            } for i in shown if not (missing_only.value and st["check"] and statuses[i.id].lower() in HAVE)]
+            } for i in shown if not (missing_only.value and st["check"] and statuses[i.id].lower() in HAVE)
+                and not (releases_only.value and st["releases"] and i.id not in st["released"])]
             ui.aggrid(full_text_tooltips({
                 "defaultColDef": {"filter": True, "sortable": True, "resizable": True, "floatingFilter": True},
                 "columnDefs": [
@@ -155,7 +185,13 @@ def week_review_panel(settings: Settings, dialogs_home) -> None:
                     {"headerName": "Publisher", "field": "publisher", "width": 130},
                     {"headerName": "Type", "field": "type", "width": 110},
                     {"headerName": "Cover date", "field": "cover", "width": 120},
-                    *([{"headerName": "Mylar", "field": "mylar", "width": 140, "cellClassRules": STATUS_CLASSES}]
+                    *([{"headerName": "Release", "field": "release", "width": 105,
+                        "headerTooltip": "In this week's weekly pack (or the date of the pack it was in)"}] if st["releases"] else []),
+                    *([{"headerName": "Mylar", "field": "mylar", "width": 140, "cellClassRules": STATUS_CLASSES,
+                        "headerTooltip": "Click Wanted, Snatched, Downloaded or Archived to open the volume in Mylar",
+                        ":cellRenderer": "p => { if (!p.data.mylar_url) return p.value; const a = document.createElement('a');"
+                                         " a.href = p.data.mylar_url; a.target = '_blank'; a.textContent = p.value;"
+                                         " a.style.color = 'inherit'; a.style.textDecoration = 'underline'; return a; }"}]
                       if st["check"] is not None else []),
                     {"headerName": "", "field": "url", "width": 110, "filter": False, "sortable": False,
                      ":cellRenderer": "p => { const a = document.createElement('a'); a.href = p.value; "
@@ -182,11 +218,24 @@ def week_review_panel(settings: Settings, dialogs_home) -> None:
         try:
             st["issues"] = await background.io_bound(_with_cv, settings, load_week, pubs, st["start"])
             st["check"], st["loaded"] = None, True
+            await background.io_bound(load_releases)
+            releases_only.visible = st["releases"]
         finally:
             spinner.visible = False
         draw()
         if has_mylar and st["issues"]:
             await check_mylar()
+
+    def load_releases():
+        """This week's pack: which of its issues are in it, and the titles that didn't match."""
+        path = settings.resolved_releases_path
+        try:
+            st["releases"] = rel.has_releases(path)
+            st["released"] = rel.released_issues(path, [i.id for i in st["issues"]]) if st["releases"] else {}
+            st["unmatched"] = rel.unmatched_in(path, st["start"], st["start"] + timedelta(days=6)) \
+                if st["releases"] else []
+        except Exception:  # an unreadable releases.db never stops the tab
+            st["releases"], st["released"], st["unmatched"] = False, {}, []
 
     async def check_mylar():
         volume_ids = [i.volume_id for i in st["issues"]]  # all of them, so changing Types needs no new check
@@ -296,5 +345,6 @@ def week_review_panel(settings: Settings, dialogs_home) -> None:
     day_box.on_value_change(on_day)
     types_box.on_value_change(lambda _: draw())
     missing_only.on_value_change(lambda _: draw())
+    releases_only.on_value_change(lambda _: draw())
     publisher_box.on("blur", lambda: load() if st["loaded"] else None)
     draw()

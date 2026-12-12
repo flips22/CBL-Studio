@@ -510,6 +510,62 @@ uv run cblstudio addissue --forget 4000-123456
 
 (`addissue` with no ids lists the issues added so far.)
 
+## Weekly releases
+
+Each week's pack on getcomics.org (`other-comics/YYYY-MM-DD-weekly-pack/`, since April
+2020) lists that week's new issues under DC, Marvel, Image and Indie, the indie ones by
+publisher. Before that, each publisher had its own week post: DC from January 2015,
+Marvel from July 2015, Image from September 2015, and Indie from July 2018.
+**Update weeks**, at the bottom of the Data management tab, reads every week since 2015
+that isn't read yet, plus this week and the two before again (packs come late or get
+updated). It reads a page every two seconds. The first run is about 900 pages, roughly an
+hour; after that it's a few pages a week. Only the titles are read; no download link
+is followed.
+
+- **The packs** are dated Wednesdays: the page for each Wednesday is guessed, a day
+  either side is tried, and the newest ones come from the site's Marvel Week listing
+  with their exact dates. When none of those exist, the site's search finds packs with
+  a typo in the address or an odd date. A week with no pack at all is noted and tried
+  again on the next update.
+- **The older posts** have addresses that vary (`2015-01-07-dc-week-free-download`,
+  `2018-08-01-indie-week-2`), so they're found from each publisher's listing
+  (`tag/dc-week/` and so on), once, and kept in releases.db.
+
+Each title is matched to a localcv.db issue: first among the issues ComicVine says
+went on sale within six days of that week (issue number, a loose series-name match,
+the section's publisher, and the start year in the page's Read Online link), then by
+series name through the search index, the issue with that number dated closest to the
+week. Of 38,440 titles from January 2015 to December 2026 (620 weeks), 37,039 (96%)
+matched, between 95% and 98% in every full year. Most of the rest are issues localcv.db
+doesn't have yet (the newest week or two always, until the next localcv.db), indie
+magazines and collections. Those are listed under **Titles not
+matched**: add the issue from ComicVine at the top of the tab and click **Match
+again**, type the issue to use, or mark them as having no ComicVine issue. Your picks
+are kept when matching runs again. Rebuilding the indexes after a new localcv.db
+matches the unmatched titles again too.
+
+Then:
+
+- **Year in Review, People and Characters** get a **Releases** column (how many of
+  each volume's issues were in a weekly pack) and a **Releases only** switch.
+- **Week in Review** gets a **Release** column and a **Releases only** switch, and
+  says how many of the pack's titles didn't match an issue (hover for the list).
+
+Everything is kept in `releases.db` next to localcv.db (`releases_path` in
+`cblstudio.toml`), a file of its own, so you can share it. Someone who gets it just runs
+Update weeks for the newer weeks. The titles are stored as the site wrote them, so
+matching again never reads the site. From the command line:
+
+```powershell
+uv run cblstudio releases update
+uv run cblstudio releases
+uv run cblstudio releases unmatched
+uv run cblstudio releases match
+```
+
+(`releases` alone says what's in the file; `match --all` matches every title again,
+except your picks.)
+
 ## Measure accuracy
 
 ```powershell
@@ -531,6 +587,7 @@ src/cblstudio/
                    CBRO event links (events.py)
     localcv.py     localcv.db access + cblstudio-index.db search index
     cvadd.py       Data management: issues fetched from ComicVine into localcv.db, kept and put back
+    releases.py    weekly releases: weekly pack pages read into releases.db, matched to localcv.db
     learned.py     learned matches (seeded from CBL-ReadingLists, plus your fixes) and saved list edits
     listedits.py   deleted and added rows: list keys, row names, replay
     github.py      GitHub API: fork, branch, commit, pull request
@@ -552,7 +609,7 @@ src/cblstudio/
   gui/reviewtable.py chart, table and Mylar buttons they share
   gui/savedview.py the Saved lists tab
   gui/blacklist.py the publisher blacklist window
-  gui/datamgmt.py  the Data management tab
+  gui/datamgmt.py  the Data management tab (and its Weekly releases section)
   gui/indexbanner.py the "rebuild indexes" banner
   gui/theme.py     light/dark switch, chart colors, table tooltips
   gui/auth.py      login page and the password check in front of every page

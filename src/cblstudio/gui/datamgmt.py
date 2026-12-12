@@ -1,14 +1,17 @@
 """The Data management tab: add an issue localcv.db is missing, fetched from ComicVine with
-your own API key, and put the issues you added back into a newly downloaded localcv.db."""
+your own API key, and put the issues you added back into a newly downloaded localcv.db.
+Also Weekly releases: read the weekly packs into releases.db and match them to localcv.db."""
 
 from __future__ import annotations
 
 import sqlite3
+from datetime import date
 
 from nicegui import run as background, ui
 
 from ..config import Settings, save_comicvine_key
 from ..core import cvadd
+from ..core import releases as rel
 
 
 def data_management_panel(settings: Settings) -> None:
@@ -161,3 +164,161 @@ def data_management_panel(settings: Settings) -> None:
     reinject_btn.on_click(put_back)
     forget_btn.on_click(forget)
     ui.timer(0.1, refresh, once=True)
+
+    ui.separator()
+    weekly_releases_section(settings)
+
+
+def weekly_releases_section(settings: Settings) -> None:
+    """Read each week's pack from getcomics.org into releases.db and match its titles to localcv.db."""
+    path = settings.resolved_releases_path
+    ui.label("Weekly releases").classes("text-lg font-semibold")
+    ui.label("Each week's pack on getcomics.org lists that week's new issues from DC, Marvel, Image and the "
+             "indie publishers (before April 2020, each publisher's own week post). \"Update weeks\" reads every "
+             "week since 2015 that isn't read yet (and the last three again, for late or updated packs), a page "
+             "every couple of seconds, and matches each title "
+             "to a localcv.db issue. Only the titles are read. Year in Review, Week in Review, People and "
+             "Characters can then show just the releases.").classes("text-sm text-gray-600")
+    ui.label(f"Kept in {path}: a file of its own, so it can be shared. Someone who gets it runs "
+             "\"Update weeks\" for the newer weeks.").classes("text-xs text-gray-500")
+    st_label = ui.label().classes("text-sm font-semibold")
+    with ui.row().classes("items-center gap-2"):
+        update_btn = ui.button("Update weeks", icon="event_repeat")
+        stop_btn = ui.button("Stop", icon="stop", on_click=lambda: flags.update(stop=True)).props("flat")
+        stop_btn.visible = False
+        rematch_btn = ui.button("Match again", icon="sync").props("outline") \
+            .tooltip("Match the titles that aren't matched yet: after a new localcv.db, or adding issues above")
+        spinner = ui.spinner(size="md")
+        spinner.visible = False
+    progress = ui.label().classes("text-sm")
+    flags = {"stop": False, "busy": False}
+
+    ui.label("Titles not matched to an issue").classes("text-base font-semibold mt-2")
+    ui.label("Usually an issue localcv.db doesn't have yet (add it above, then Match again), or a collection "
+             "ComicVine names differently. Tick titles, then type the ComicVine issue to use, or mark them as "
+             "having none. Your picks are kept when matching runs again.").classes("text-sm text-gray-600")
+    with ui.row().classes("w-full items-end gap-2"):
+        search = ui.input(placeholder="Filter").props("dense outlined clearable").classes("w-64")
+        pick_id = ui.input("ComicVine issue", placeholder="4000-123456 or its address") \
+            .props("dense outlined").classes("w-72")
+        use_btn = ui.button("Use this issue", icon="link").props("outline dense")
+        none_btn = ui.button("No ComicVine issue", icon="block").props("flat dense") \
+            .tooltip("Stop showing them here (a magazine, a digital-only chapter, …)")
+    columns = [
+        {"name": "week", "label": "Week", "field": "week", "align": "left", "sortable": True},
+        {"name": "grp", "label": "Section", "field": "grp", "align": "left", "sortable": True},
+        {"name": "label", "label": "Publisher", "field": "label", "align": "left", "sortable": True},
+        {"name": "title", "label": "Title", "field": "title", "align": "left", "sortable": True},
+    ]
+    table = ui.table(columns=columns, rows=[], row_key="id", selection="multiple",
+                     pagination={"rowsPerPage": 25, "sortBy": "week", "descending": True}) \
+        .classes("w-full").props("dense flat bordered")
+    table.add_slot("body-cell-week", r'''
+        <q-td :props="props"><a :href="props.row.url" target="_blank" class="text-primary">{{ props.value }}</a></q-td>
+    ''')
+    search.bind_value_to(table, "filter")
+
+    async def refresh():
+        try:
+            st = await background.io_bound(rel.status, path)
+            rows = await background.io_bound(rel.unmatched, path)
+        except (OSError, sqlite3.Error) as e:
+            st_label.text = f"Couldn't read {path}: {e}"
+            return
+        if not st.weeks:
+            st_label.text = "No weeks read yet."
+        else:
+            st_label.text = (f"{st.weeks:,} weeks, {st.first} to {st.last} · {st.titles:,} titles: "
+                             f"{st.matched:,} matched, {st.unmatched:,} not matched"
+                             + (f", {st.skipped:,} with no ComicVine issue" if st.skipped else "")
+                             + (f", {st.pending:,} not tried yet (Match again)" if st.pending else ""))
+        for r in rows:
+            r["url"] = r.get("url") or rel.pack_url(date.fromisoformat(r["week"]))
+        table.rows = rows
+        table.selected = []
+        table.update()
+        rematch_btn.set_enabled(bool(st.titles))
+
+    async def run_update():
+        if flags["busy"]:
+            return
+        flags.update(busy=True, stop=False)
+        update_btn.disable()
+        rematch_btn.disable()
+        stop_btn.visible = spinner.visible = True
+        step = {"text": "Starting"}
+        ticker = ui.timer(0.3, lambda: setattr(progress, "text", step["text"]))
+        try:
+            res = await background.io_bound(rel.update_releases, settings,
+                                            lambda t: step.__setitem__("text", t), lambda: flags["stop"])
+        except (rel.ReleasesError, OSError, sqlite3.Error) as e:
+            ticker.cancel()
+            progress.text = f"Stopped: {e}"
+            return
+        finally:
+            flags["busy"] = False
+            update_btn.enable()
+            stop_btn.visible = spinner.visible = False
+        ticker.cancel()
+        parts = [f"Read {len(res.read)} week(s), {res.titles:,} titles: {res.match.matched:,} matched, "
+                 f"{res.match.unmatched:,} not."]
+        if res.not_found:
+            parts.append(f"No pack found for {len(res.not_found)} week(s): {', '.join(res.not_found[-5:])}.")
+        if res.error:
+            parts.append(f"Stopped early: {res.error} Update again to carry on.")
+        elif flags["stop"]:
+            parts.append("Stopped; Update weeks carries on from there.")
+        progress.text = " ".join(parts)
+        await refresh()
+
+    async def run_rematch():
+        rematch_btn.disable()
+        spinner.visible = True
+        try:
+            res = await background.io_bound(rel.rematch, settings)
+        except (rel.ReleasesError, OSError, sqlite3.Error) as e:
+            ui.notify(f"Couldn't match: {e}", type="negative", multi_line=True)
+            return
+        finally:
+            spinner.visible = False
+            rematch_btn.enable()
+        progress.text = (f"Matched {res.matched:,} more title(s); {res.unmatched:,} still not matched."
+                         if res.matched or res.unmatched else "Nothing to match.")
+        await refresh()
+
+    async def use_issue():
+        chosen = [r["id"] for r in table.selected or []]
+        if not chosen:
+            ui.notify("Tick the titles first", type="warning")
+            return
+        try:
+            wanted = cvadd.parse_ids(pick_id.value or "")
+        except ValueError as e:
+            ui.notify(str(e), type="warning")
+            return
+        if len(wanted) != 1:
+            ui.notify("Type one ComicVine issue", type="warning")
+            return
+        try:
+            label = await background.io_bound(rel.pick_issue, settings, chosen, wanted[0])
+        except rel.ReleasesError as e:
+            ui.notify(str(e), type="warning", multi_line=True)
+            return
+        pick_id.value = ""
+        ui.notify(f"{len(chosen)} title(s) are {label} now", type="positive")
+        await refresh()
+
+    async def no_issue():
+        chosen = [r["id"] for r in table.selected or []]
+        if not chosen:
+            ui.notify("Tick the titles first", type="warning")
+            return
+        await background.io_bound(rel.set_issue, path, chosen, None, None)
+        ui.notify(f"{len(chosen)} title(s) won't show here again", type="info")
+        await refresh()
+
+    update_btn.on_click(run_update)
+    rematch_btn.on_click(run_rematch)
+    use_btn.on_click(use_issue)
+    none_btn.on_click(no_issue)
+    ui.timer(0.2, refresh, once=True)

@@ -64,6 +64,15 @@ def cmd_index(args, settings: Settings) -> None:
         print(f"Building {credits_path(cv)} (the People and Characters tabs) ...")
         chars, people = build_credits(cv, progress=lambda d, t: print(f"  {d:,} of {t:,} issues", end="\r"))
         print(f"\nIndexed credits for {chars:,} characters and {people:,} people.")
+    from .core import releases as rel
+
+    if settings.resolved_releases_path.is_file():  # a new localcv.db may have issues they lacked
+        from contextlib import closing
+
+        with closing(rel.connect(settings.resolved_releases_path)) as con:
+            res = rel.match(con, cv)
+        if res.matched or res.unmatched:
+            print(f"Weekly releases: matched {res.matched:,} more title(s), {res.unmatched:,} still not matched.")
     cv.close()
 
 
@@ -109,6 +118,43 @@ def cmd_addissue(args, settings: Settings) -> None:
         _say(f"4000-{a.issue_id}: {a.error}" if a.error else
              f"4000-{a.issue_id}: {a.label} {'added' if a.new else 'updated'}"
              f"{' (with its volume)' if a.new_volume else ''}")
+
+
+def cmd_releases(args, settings: Settings) -> None:
+    from .core import releases as rel
+
+    if not settings.localcv_path:
+        sys.exit("Set localcv_path in cblstudio.toml (copy cblstudio.example.toml) or pass --localcv.")
+    path = settings.resolved_releases_path
+    if args.action == "update":
+        try:
+            res = rel.update_releases(settings, progress=lambda t: print(f"  {t:<70}", end="\r"))
+        except rel.ReleasesError as e:
+            sys.exit(str(e))
+        print(" " * 74, end="\r")
+        print(f"Read {len(res.read)} week(s), {res.titles:,} titles: {res.match.matched:,} matched "
+              f"({res.match.by_date:,} by store date, {res.match.by_name:,} by name), {res.match.unmatched:,} not.")
+        if res.not_found:
+            print(f"No pack found for {len(res.not_found)} week(s): {', '.join(res.not_found)}")
+        if res.error:
+            sys.exit(f"Stopped early: {res.error} Run it again to carry on.")
+    elif args.action == "match":
+        res = rel.rematch(settings, again=args.all)
+        print(f"Matched {res.matched:,} title(s); {res.unmatched:,} not matched.")
+    elif args.action == "unmatched":
+        rows = rel.unmatched(path)
+        for r in rows:
+            _say(f"{r['week']}  {r['grp']:<6} {r['label'][:16]:<16} {r['title']}")
+        print(f"{len(rows)} title(s) not matched.")
+    st = rel.status(path)
+    if args.action in ("status", "update", "match"):
+        if not st.weeks:
+            print(f"No weeks read yet ({path}).")
+        else:
+            print(f"{path}: {st.weeks:,} weeks, {st.first} to {st.last}; {st.titles:,} titles, "
+                  f"{st.matched:,} matched, {st.unmatched:,} not matched"
+                  + (f", {st.skipped:,} with no ComicVine issue" if st.skipped else "")
+                  + (f", {st.pending:,} not tried yet (releases match)" if st.pending else "") + ".")
 
 
 def cmd_seed(args, settings: Settings) -> None:
@@ -326,6 +372,13 @@ def main(argv: list[str] | None = None) -> None:
                         "(after downloading a new one; `index` does this too)")
     p.add_argument("--forget", action="store_true", help="stop putting these issues back")
     p.set_defaults(func=cmd_addissue)
+
+    p = sub.add_parser("releases", help="weekly releases: read the weekly packs into releases.db (Data management)")
+    p.add_argument("action", nargs="?", default="status", choices=["update", "match", "status", "unmatched"],
+                   help="update: read the weeks not read yet and match them; match: match the titles that "
+                        "aren't matched yet (after a new localcv.db); status (default); unmatched: list them")
+    p.add_argument("--all", action="store_true", help="with match: match every title again (not your picks)")
+    p.set_defaults(func=cmd_releases)
 
     p = sub.add_parser("benchmark", help="measure accuracy against verified .cbl files")
     p.add_argument("cbl_dir")

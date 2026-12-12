@@ -25,6 +25,11 @@ output_dir = "output"
 # page_cache_days = 14
 # page_cache_path = "data/cblstudio-pages.db"
 
+# Weekly releases (Data management): each week's pack from getcomics.org, matched to
+# localcv.db, for the Releases filters on the review tabs. A file of its own, so it
+# can be shared. Defaults to releases.db next to localcv.db.
+# releases_path = "data/releases.db"
+
 [matching]
 # Volumes from these publishers are never suggested (mostly foreign reprints).
 publisher_blacklist = [

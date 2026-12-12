@@ -3,11 +3,15 @@ copy in a newer one), with a button that rebuilds them."""
 
 from __future__ import annotations
 
+from contextlib import closing
+from pathlib import Path
+
 from nicegui import run as background, ui
 
 from ..config import Settings
 from ..core import credits as cr
 from ..core import cvadd
+from ..core import releases as rel
 from ..core.localcv import LocalCV
 
 
@@ -34,6 +38,10 @@ def rebuild(settings: Settings, progress) -> tuple[int, int, int]:
             cv.add_issue_index()
         volumes = cv.build_index(progress=lambda n: progress(f"Search index: {n:,} volumes"))
         chars, people = cr.build_credits(cv, progress=lambda d, t: progress(f"Credits: {d:,} of {t:,} issues"))
+        if Path(settings.resolved_releases_path).is_file():  # a new localcv.db may have issues they lacked
+            progress("Weekly releases: matching the titles not matched yet")
+            with closing(rel.connect(settings.resolved_releases_path)) as con:
+                rel.match(con, cv)
         return volumes, chars, people
     finally:
         cv.close()

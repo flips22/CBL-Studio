@@ -43,6 +43,7 @@ class Settings:
     # Saved copies of followed pages (events, a timeline's reading orders); 0 days = off.
     page_cache_path: Path | None = None
     page_cache_days: float = 14
+    releases_path: Path | None = None  # weekly releases (releases.db); next to localcv.db by default
     source: Path | None = None  # the file these settings came from
 
     @property
@@ -52,6 +53,14 @@ class Settings:
         if self.localcv_path:
             return self.localcv_path.with_name("cblstudio-index.db")
         return None
+
+    @property
+    def resolved_releases_path(self) -> Path:
+        if self.releases_path:
+            return self.releases_path
+        if self.localcv_path:
+            return self.localcv_path.with_name("releases.db")
+        return self.learned_path.with_name("releases.db")
 
     @property
     def resolved_page_cache_path(self) -> Path:
@@ -117,6 +126,7 @@ def load_settings(path: Path | None = None) -> Settings:
         password=str(raw.get("gui", {}).get("password", "")),
         page_cache_path=p("page_cache_path"),
         page_cache_days=float(raw.get("page_cache_days", 14)),
+        releases_path=p("releases_path"),
         source=path,
     ))
 

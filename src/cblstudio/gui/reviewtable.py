@@ -10,6 +10,7 @@ from nicegui import run as background, ui
 from ..config import Settings
 from .theme import neutral_chart, full_text_tooltips
 from ..core.mylar import Mylar, MylarError
+from ..core.releases import has_releases, release_counts
 from ..core.yearreview import ReviewVolume, YearSummary, summarize
 
 COLORS = {"have": "#1f8a4c", "missing": "#c0352b", "total": "#2a45c9"}
@@ -49,6 +50,9 @@ class ReviewTable:
     set_volumes() as `issue_years`, {volume id: {year: issues}}) instead of volumes by
     start year: for the People and Characters tabs, where a 2015 cover for a 1937
     volume belongs in 2015.
+
+    With weekly releases (releases.db, Data management), a Releases column counts each
+    volume's issues that were in a weekly pack, and "Releases only" keeps those volumes.
     """
 
     def __init__(self, settings: Settings, dialogs_home, keep: Callable[[ReviewVolume], bool],
@@ -63,6 +67,8 @@ class ReviewTable:
         self.mylar_ids: set[int] | None = None
         self.mylar = mylar_client(settings)
         self._checking = False
+        self.release_counts: dict[int, int] = {}
+        self.releases_on = has_releases(settings.resolved_releases_path)
 
         with ui.row().classes("w-full items-center gap-3"):
             if self.mylar:
@@ -86,6 +92,9 @@ class ReviewTable:
             if self.mylar:
                 self.missing_only = ui.switch("Missing only").props("dense") \
                     .tooltip("Show only volumes that aren't in Mylar")
+            self.releases_only = ui.switch("Releases only").props("dense") \
+                .tooltip("Only volumes with issues in a weekly pack (Weekly releases, on the Data management tab)")
+            self.releases_only.visible = self.releases_on
             ui.button("Clear filters", on_click=self.clear_filters).props("flat dense")
             if self.mylar:
                 ui.button("Add selected to Mylar", on_click=self.add_selected).props("outline dense")
@@ -110,6 +119,9 @@ class ReviewTable:
             {"headerName": "Type", "field": "type", "width": 110},
             {"headerName": "Issues", "field": "issues", "width": 100, "filter": "agNumberColumnFilter"},
             *(extra_columns or []),
+            {"headerName": "Releases", "field": "releases", "width": 115, "filter": "agNumberColumnFilter",
+             "hide": not self.releases_on,
+             "headerTooltip": "How many of its issues were in a weekly pack (Weekly releases, Data management)"},
             {"headerName": "First issue", "field": "first", "width": 125},
             {"headerName": "In Mylar", "field": "mylar", "width": 115,
              ":cellRenderer": "(p) => { if (!p.data.mylar_url || p.value !== 'Yes') return p.value;"
@@ -129,6 +141,7 @@ class ReviewTable:
         self.search.on_value_change(self._on_search)
         if self.missing_only:
             self.missing_only.on_value_change(lambda _: self._apply_missing_filter())
+        self.releases_only.on_value_change(lambda _: self.refresh() if self.volumes else None)
 
     # ---------- data ----------
 
@@ -137,10 +150,28 @@ class ReviewTable:
         self.volumes = volumes
         self.extras = extras or {}
         self.issue_years = issue_years or {}
+        self._load_releases()
         self.refresh()
 
+    def _load_releases(self) -> None:
+        """Release counts for these volumes; the column shows once releases.db has some."""
+        path = self.settings.resolved_releases_path
+        on = has_releases(path)
+        try:
+            self.release_counts = release_counts(path, [v.id for v in self.volumes]) if on else {}
+        except Exception:  # an unreadable releases.db never stops the table
+            self.release_counts, on = {}, False
+        if on != self.releases_on:
+            self.releases_on = on
+            self.releases_only.visible = on
+            for col in self.grid.options["columnDefs"]:
+                if col.get("field") == "releases":
+                    col["hide"] = not on
+
     def shown(self) -> list[ReviewVolume]:
-        return [v for v in self.volumes if self.keep(v)]
+        # Releases only leaves out volumes here, not in the grid, so the chart and counts follow it.
+        releases = self.releases_on and self.releases_only.value
+        return [v for v in self.volumes if self.keep(v) and (not releases or self.release_counts.get(v.id))]
 
     def _rows(self, shown: list[ReviewVolume]) -> list[dict]:
         ids = self.mylar_ids
@@ -154,6 +185,7 @@ class ReviewTable:
                 "mylar": "—" if have is None else "Yes" if have else "Missing",
                 "mylar_url": self.mylar.view_url(v.id) if (self.mylar and have) else "",
                 "cyears": ", ".join(str(y) for y in sorted(self.issue_years.get(v.id, {}))),
+                "releases": self.release_counts.get(v.id, 0),
                 **self.extras.get(v.id, {}),
             })
         return out
@@ -169,7 +201,7 @@ class ReviewTable:
         total = len(shown)
         chart_years = self._issue_year_summary(shown) if self.by_issue_year else years
         hidden = len(self.volumes) - total
-        note = f" ({hidden:,} hidden by the filters above)" if hidden else ""
+        note = f" ({hidden:,} hidden by the filters)" if hidden else ""
         if ids is None:
             self.summary.text = f"{total:,} volumes{note}"
         else:
@@ -260,6 +292,7 @@ class ReviewTable:
 
     def clear_filters(self) -> None:
         self.search.set_value("")
+        self.releases_only.set_value(False)
         if self.missing_only:
             self.missing_only.set_value(False)
         self.grid.run_grid_method("setFilterModel", None)
