@@ -7,6 +7,8 @@
 services:
   cblstudio:
     build: .
+    # Or use the published image instead of building it here (then drop "build: ."):
+    # image: ghcr.io/flips22/cbl-studio:latest
     image: cblstudio
     container_name: cblstudio
     restart: unless-stopped
@@ -38,5 +40,9 @@ services:
       CBLSTUDIO_MYLAR_URL: ${CBLSTUDIO_MYLAR_URL:-}
       CBLSTUDIO_MYLAR_API_KEY: ${CBLSTUDIO_MYLAR_API_KEY:-}
       CBLSTUDIO_COMICVINE_API_KEY: ${CBLSTUDIO_COMICVINE_API_KEY:-}
+      # Run as this user and group instead of root, so files in ./data belong to it
+      # (99 and 100 on Unraid; `id -u` and `id -g` on Linux).
+      PUID: ${PUID:-}
+      PGID: ${PGID:-}
     extra_hosts:
       - "host.docker.internal:host-gateway"

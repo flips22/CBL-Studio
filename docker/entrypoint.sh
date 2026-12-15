@@ -5,6 +5,22 @@
 #   anything else   passed to the cblstudio command, e.g. "seed /data/CBL-ReadingLists"
 set -e
 
+# PUID / PGID (e.g. 99 / 100 on Unraid): run as that user, so the files written to /data
+# belong to it and not to root. Files already in /data (but not in folders mapped over
+# it, such as a library's reading-lists folder) are handed to that user first.
+if [ -n "$PUID" ] && [ "$(id -u)" = "0" ]; then
+    PGID=${PGID:-$PUID}
+    mounts=$(awk '{print $5}' /proc/self/mountinfo)
+    chown "$PUID:$PGID" /data
+    for f in /data/* /data/.[!.]*; do
+        [ -e "$f" ] || continue
+        echo "$mounts" | grep -qxF "$f" && continue  # mapped in from elsewhere: leave it alone
+        chown -R "$PUID:$PGID" "$f" 2>/dev/null || true
+    done
+    export HOME=/data
+    exec setpriv --reuid="$PUID" --regid="$PGID" --clear-groups "$0" "$@"
+fi
+
 CONFIG=/data/cblstudio.toml
 
 # First start: write a config that points at files in /data.

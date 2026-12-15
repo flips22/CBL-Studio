@@ -89,6 +89,40 @@ minutes; `docker compose logs -f` shows the progress. `learned.db`, exported lis
 - **Secrets** (`CBLSTUDIO_PASSWORD`, `GITHUB_TOKEN`, `CBLSTUDIO_MYLAR_API_KEY`, `CBLSTUDIO_COMICVINE_API_KEY`) go in
   the `.env` file next to `compose.yaml`, which git ignores.
 
+**Published image.** Each push to `main` publishes `ghcr.io/flips22/cbl-studio:latest`
+(and a version tag such as `v1.2.0` publishes `:1.2.0`). To use it instead of building,
+put `image: ghcr.io/flips22/cbl-studio:latest` in `compose.yaml` in place of
+`build: .`, and update with `docker compose pull && docker compose up -d`.
+
+**Run as your user.** The container runs as root unless you set `PUID` and `PGID`
+(in `.env`, e.g. `PUID=1000` and `PGID=1000`; 99 and 100 on Unraid). Then the app runs
+as that user and the files in `./data` belong to it. Folders mapped over `/data`
+from elsewhere (such as your library's reading-lists folder) are left as they are.
+
+### Unraid
+
+The template in [`unraid/cbl-studio.xml`](unraid/cbl-studio.xml) adds CBL Studio to
+the Docker tab like any other app:
+
+1. Copy `localcv.db` to `/mnt/user/appdata/cbl-studio/` (create the folder first).
+2. In the Unraid terminal, fetch the template:
+
+   ```sh
+   wget -O /boot/config/plugins/dockerMan/templates-user/my-cbl-studio.xml \
+     https://raw.githubusercontent.com/flips22/CBL-Studio/main/unraid/cbl-studio.xml
+   ```
+
+3. **Docker → Add Container**, choose **cbl-studio** under Template, set a
+   **Password** (and Mylar, if you like), and click **Apply**.
+4. Open it from its icon (**WebUI**). The first start builds the indexes, which takes a
+   few minutes; the container's log shows the progress.
+
+It runs as `nobody:users` (PUID 99, PGID 100), so the files in appdata stay editable
+over the network. If 8080 is taken, change **WebUI port**. For Mylar use your server's
+IP and Mylar's port (`localhost` is the container itself). Updates show in the Docker
+tab like other containers: click **apply update**. Back up `learned.db`; the appdata
+backup plugin covers it.
+
 **Folders.** Inside the container everything is under `/data` (`./data` on your
 computer):
 
@@ -636,6 +670,8 @@ src/cblstudio/
   config.py        cblstudio.toml, environment variables, saving the blacklist
   cli.py
 docker/            the container's start script (Dockerfile and compose.yaml at the top)
+unraid/            Unraid template (cbl-studio.xml) and its icon
+.github/workflows/ builds and publishes the Docker image to ghcr.io
 tests/             run with: uv run pytest
 ```
 
