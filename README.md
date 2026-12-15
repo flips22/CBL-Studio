@@ -314,7 +314,13 @@ and puts them after the selected row or any row you choose (0 = the top). Added
 rows say "(added)" next to what you typed. In the .xlsx review sheet, deleted rows
 are listed struck through with the status "deleted".
 
-These edits are saved in learned.db and come back whenever you match the same
+**Moving a row.** In a row's review window, "Order" (left of the issue number)
+holds its row number. Type where it should go and press Move (or Enter): 1 puts it
+at the top, and a number past the end puts it last. Its match moves with it. In a
+list sorted by date, a moved row keeps its new place when you sort back to the
+list's own order.
+
+These edits (moves too) are saved in learned.db and come back whenever you match the same
 list again, after closing the app too. A list is recognized by its page address
 (for pasted text and saved HTML files, by its issues), its part and its title.
 Edits are replayed in the order you made them; one whose row isn't in the list any
@@ -535,14 +541,28 @@ Each title is matched to a localcv.db issue: first among the issues ComicVine sa
 went on sale within six days of that week (issue number, a loose series-name match,
 the section's publisher, and the start year in the page's Read Online link), then by
 series name through the search index, the issue with that number dated closest to the
-week. Of 38,440 titles from January 2015 to December 2026 (620 weeks), 37,039 (96%)
+week. A title in the DC, Marvel or Image section is taken to be that publisher's: another
+publisher's volume only matches with the name nearly exactly (a co-publication such as
+The Shadow/Batman from Dynamite). A title with no issue number is #1; "Book 1 - 2" is
+book 1. Of 38,440 titles from January 2015 to December 2026 (620 weeks), 37,039 (96%)
 matched, between 95% and 98% in every full year. Most of the rest are issues localcv.db
 doesn't have yet (the newest week or two always, until the next localcv.db), indie
 magazines and collections. Those are listed under **Titles not
-matched**: add the issue from ComicVine at the top of the tab and click **Match
-again**, type the issue to use, or mark them as having no ComicVine issue. Your picks
-are kept when matching runs again. Rebuilding the indexes after a new localcv.db
-matches the unmatched titles again too.
+matched**. Click a title to search for it as in a reading list's review: volumes found
+by its name, the section's publisher first, then those with that issue number on sale
+around that week, each with its cover and date. Click **Use this**, or change the name or
+issue number and search again. A ComicVine volume or issue link works too. If the
+issue isn't in localcv.db yet, add it from ComicVine at the top of the tab and click
+**Match again**. Or tick titles and type the issue to use, or mark them as having no
+ComicVine issue. Your picks
+are kept when matching runs again.
+
+When localcv.db changes (a newer download, or issues added in Data management), the
+titles not matched yet are matched again by themselves: releases.db notes the localcv.db
+they were last tried against, and the app checks it when it opens and after you add
+issues. It takes about half a minute in the background, and a message says how many
+more matched. If the indexes are out of date, **Rebuild indexes** does it after the
+rebuild instead, and so does `cblstudio index`.
 
 Then:
 

@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import re
 import sqlite3
+import threading
 import time
 from collections import defaultdict
 from contextlib import closing
@@ -47,6 +48,8 @@ PAUSE = 2.0  # seconds between pages, to go easy on the site
 USER_AGENT = "Mozilla/5.0 (compatible; CBLStudio/0.1; reading list builder)"
 GROUPS = {"DC COMICS": "DC", "MARVEL COMICS": "Marvel", "IMAGE COMICS": "Image", "INDIE COMICS": "Indie"}
 GROUP_PUBLISHER = {"DC": "dc comics", "Marvel": "marvel", "Image": "image"}
+OTHER_PUBLISHER_PENALTY = 0.15  # a DC, Marvel or Image title that is another publisher's needs its name almost exactly
+SECTION_PUBLISHER = {"DC": "DC Comics", "Marvel": "Marvel", "Image": "Image"}  # as ComicVine names them
 # Indie headings that aren't the start of the publisher's name in ComicVine
 LABEL_PUBLISHER = {"dh": "dark horse", "2000ad": "rebellion", "boom": "boom", "titan": "titan",
                    "aftershock": "aftershock", "awa": "awa", "vault": "vault"}
@@ -76,6 +79,8 @@ _TITLE_RE = re.compile(r"^(?P<series>.*\S)\s*#\s*(?P<num>[^\s#]+)(?:\s*(?:-|:)?\
 _YEAR_RE = re.compile(r"\s*\(?\b(19[3-9]\d|20[0-9]\d)\b\)?\s*")
 _OF_RE = re.compile(r"\(\s*of\s*#?\s*\d+\s*\)", re.I)  # "#1 (of #5)"
 _BARE_NUMBER_RE = re.compile(r"^(.*[A-Za-z].*?)\s+(\d{1,4})$")
+_RANGE_END_RE = re.compile(r"^(.*[A-Za-z].*?)\s+(\d{1,4})\s+-\s+\d{1,4}$")
+_NUMBER_WORD_RE = re.compile(r"\s+(?:vol\.?|volume|book|part|tome)\s*$", re.I)  # before the number
 _SLUG_YEAR_RE = re.compile(r"/comic/[^/]*-((?:19|20)\d\d)/")
 
 
@@ -89,10 +94,14 @@ def parse_title(text: str) -> tuple[str, str | None, str]:
                   flags=re.I).strip()
     m = _TITLE_RE.match(text)
     if m:
-        return m.group("series").strip(" -:"), m.group("num").rstrip(":.,"), (m.group("extra") or "").strip(" -:")
+        series = _NUMBER_WORD_RE.sub("", m.group("series")).strip(" -:")  # "Come Into Me Vol. #3"
+        return series, m.group("num").rstrip(":.,"), (m.group("extra") or "").strip(" -:")
     name, vol = strip_volume(text)
     if vol is not None:
         return name.strip(" -:"), str(vol), ""
+    m = _RANGE_END_RE.match(text)  # "Highlands Book 1 - 2", "Karmen Part 1 - 2": the first of them
+    if m:
+        return _NUMBER_WORD_RE.sub("", m.group(1)).strip(" -:"), m.group(2), ""
     m = _BARE_NUMBER_RE.match(text)  # "Nightwing 105"
     if m and not _YEAR_RE.fullmatch(m.group(2)):
         return m.group(1).strip(" -:"), m.group(2), ""
@@ -414,11 +423,17 @@ class _Issue:
     publisher: str
 
 
+_SPELLED_OUT = [(re.compile(r"\bDr\b\.?", re.I), "Doctor"), (re.compile(r"\bMr\b\.?", re.I), "Mister"),
+                (re.compile(r"\bMs\b\.?", re.I), "Miss"), (re.compile(r"\bSt\b\.?", re.I), "Saint")]
+
+
 def _variants(series: str) -> list[str]:
     """Normalized forms of a series name to compare: as written, without a year
     ("Batman 2026 Annual"), and without a bracketed part ("(Chapter 03)")."""
     out = [series, _YEAR_RE.sub(" ", series), re.sub(r"\([^)]*\)", " ", series), strip_volume(series)[0]]
     out.append(re.sub(r"\([^)]*\)", " ", _YEAR_RE.sub(" ", series)))
+    for short, long in _SPELLED_OUT:  # "Dr Fate": Doctor Fate
+        out += [short.sub(long, o) for o in list(out) if short.search(o)]
     return [n for n in dict.fromkeys(norm_name(s) for s in out) if n]
 
 
@@ -435,9 +450,11 @@ def similarity(a: str, b: str) -> float:
 
 
 def publisher_fits(group: str, label: str, publisher: str) -> bool:
-    pub = (publisher or "").lower()
+    """The DC, Marvel and Image sections are that publisher (ComicVine files their imprints,
+    Vertigo, Icon, Skybound, under it); an indie title's heading is the start of its name."""
+    pub = (publisher or "").lower().strip()
     if group in GROUP_PUBLISHER:
-        return pub.startswith(GROUP_PUBLISHER[group])
+        return pub == GROUP_PUBLISHER[group]
     lab = norm_name(label)
     want = LABEL_PUBLISHER.get(lab.replace(" ", ""), lab)
     return bool(want) and norm_name(pub).startswith(norm_name(want).split(" ")[0])
@@ -477,8 +494,16 @@ def _score(row, names: list[str], vol_names: list[str], publisher: str, start_ye
     sim = max((similarity(n, v) for n in names for v in vol_names), default=0.0)
     if sim < 0.78:
         return 0.0
+    fits = publisher_fits(row["grp"], row["label"], publisher)
     score = sim
-    if publisher_fits(row["grp"], row["label"], publisher):
+    if row["grp"] in GROUP_PUBLISHER and not fits:
+        # A title in the Marvel section is a Marvel comic, unless another publisher's volume
+        # has its name exactly: a co-publication (The Shadow/Batman from Dynamite, Marvel Action
+        # from IDW), or an Image book the pack listed under Marvel.
+        score -= OTHER_PUBLISHER_PENALTY
+        if score < 0.78:
+            return 0.0
+    if fits:
         score += 0.06
     if row["year_hint"] and start_year == row["year_hint"]:
         score += 0.04
@@ -498,6 +523,91 @@ def match_by_date(row, week: date, dated: dict[str, list[_Issue]], window: int =
         if s > best_score:
             best, best_score = iss, s
     return (best.id, best.volume_id) if best else None
+
+
+@dataclass
+class Choice:
+    """A volume to pick for a release title, with its issue of that number."""
+    volume: object  # models.Volume
+    issue: object | None  # models.CVIssue with the title's number, if the volume has one
+    fits_publisher: bool
+    days_off: int | None  # the issue's date against the week (store date, else cover date)
+    near: bool  # dated around that week
+    similarity: float
+
+
+_CV_ISSUE_RE = re.compile(r"4000-(\d+)")
+_CV_VOLUME_RE = re.compile(r"4050-(\d+)")
+
+
+def choices(cv, row: dict, query: str | None = None, number: str | None = None,
+            limit: int = 12, blacklist: Iterable[str] = ()) -> list[Choice]:
+    """Volumes to pick from for a release title, best first: found by the title's series
+    (or `query`, which may also be a ComicVine volume or issue link or id), then those of the
+    section's publisher, that have the issue number, dated around the week, named closest.
+    For a title in the DC, Marvel or Image section, other publishers' volumes come after all
+    of that publisher's (a co-publication is still there to pick)."""
+    from .matcher import GroupMatch, Matcher
+
+    week = date.fromisoformat(row["week"])
+    number = (number or row.get("number") or "1").strip().lstrip("#").strip() or "1"
+    q = (query or "").strip()
+    # An issue link (or a bare id that isn't a volume): its own number
+    m = _CV_ISSUE_RE.search(q)
+    issue_id = int(m.group(1)) if m else None
+    if issue_id is None and q.lstrip("#").isdigit() and not cv.volumes([int(q.lstrip("#"))]):
+        issue_id = int(q.lstrip("#"))
+    if issue_id and (found := cv.db.execute("SELECT issue_number FROM cv_issue WHERE id = ?",
+                                            (issue_id,)).fetchone()):
+        number = str(found[0])
+    group = GroupMatch(row["series"], row.get("year_hint"), [number])
+    matcher = Matcher(cv)
+    queries = [q] if q else _queries(row["series"])
+    cands = {}
+    for one in queries:
+        for c in matcher.search(group, one, (week.year - 1, week.year + 1)):
+            cands.setdefault(c.volume.id, c)
+    names = _variants(q if q and not _CV_VOLUME_RE.search(q) and issue_id is None and not q.lstrip("#").isdigit()
+                      else row["series"])
+    want = norm_issue(number)
+    out = []
+    blacklist = set(blacklist)
+    for c in cands.values():
+        v = c.volume
+        if v.publisher in blacklist:  # your publisher blacklist (foreign reprints)
+            continue
+        fits = publisher_fits(row["grp"], row.get("label") or "", v.publisher)
+        issue = c.issues.get(want) or next((i for i in c.issues.values() if norm_issue(i.number) == want), None)
+        off, near = None, False
+        if issue:
+            day = _parse_day(issue.store_date) or _parse_day(issue.cover_date)
+            if day:
+                off = (day - week).days
+                near = -45 <= off <= (21 if issue.store_date else 120)
+        vol_names = [norm_name(v.name), *(norm_name(a) for a in v.aliases)]
+        sim = max((similarity(n, x) for n in names for x in vol_names), default=0.0)
+        out.append(Choice(v, issue, fits, off, near, sim))
+
+    def rank(ch: Choice):
+        # Named about as closely (to the nearest 0.05) comes before having the number: "Batman:
+        # Hush" before Batman (2016) #23 for "Batman - Hush #23".
+        name = round((ch.similarity + (0.04 if row.get("year_hint") == ch.volume.start_year else 0)) * 20)
+        return (ch.fits_publisher, ch.near, name, ch.issue is not None,
+                -abs(ch.days_off) if ch.days_off is not None else -10 ** 6)
+    out.sort(key=rank, reverse=True)
+    return out[:limit]
+
+
+def _queries(series: str) -> list[str]:
+    """Names to search for a title: as written, without a year or bracketed part, and the
+    part before " - " ("Lady Baltimore - The Constant Death of Dr. Rose")."""
+    out = [series, _YEAR_RE.sub(" ", series), re.sub(r"\([^)]*\)", " ", series), strip_volume(series)[0]]
+    if " - " in series:
+        out.append(series.replace(" - ", ": "))
+        out.append(series.split(" - ")[0])
+    for short, long in _SPELLED_OUT:
+        out += [short.sub(long, o) for o in list(out) if short.search(o)]
+    return [x for x in dict.fromkeys(re.sub(r"\s+", " ", o).strip() for o in out) if x]
 
 
 def match_by_name(row, week: date, cv) -> tuple[int, int] | None:
@@ -570,6 +680,8 @@ def match(con: sqlite3.Connection, cv, weeks: Iterable[str] | None = None, again
             con.executemany("UPDATE release SET series = ?, number = ?, extra = ? WHERE id = ?", reparsed)
     result = MatchResult()
     if not rows:
+        if weeks is None:
+            stamp_localcv(con, cv)
         return result
     days = [date.fromisoformat(r["week"]) for r in rows]
     if progress:
@@ -594,7 +706,41 @@ def match(con: sqlite3.Connection, cv, weeks: Iterable[str] | None = None, again
             progress(f"Matched {n:,} of {len(rows):,} titles…")
     with con:
         con.executemany("UPDATE release SET issue_id = ?, volume_id = ?, how = ? WHERE id = ?", updates)
+    if weeks is None:  # every unmatched title has been tried against this localcv.db
+        stamp_localcv(con, cv)
     return result
+
+
+# ---------- after localcv.db changes ----------
+
+def _localcv_stamp(path) -> dict[str, str]:
+    st = Path(path).stat()
+    return {"localcv_mtime": str(st.st_mtime), "localcv_size": str(st.st_size)}
+
+
+def stamp_localcv(con: sqlite3.Connection, cv) -> None:
+    """Note the localcv.db the unmatched titles were last tried against."""
+    with con:
+        con.executemany("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)",
+                        list(_localcv_stamp(cv.path).items()))
+
+
+def localcv_changed(path: Path | None, localcv_path) -> bool:
+    """True when releases.db has titles left to match and localcv.db isn't the file they
+    were last tried against (a newer download, or issues added in Data management)."""
+    if not path or not Path(path).is_file() or not localcv_path or not Path(localcv_path).is_file():
+        return False
+    with closing(_ro(path)) as con:
+        if not con.execute("SELECT 1 FROM release WHERE issue_id IS NULL AND how NOT IN ('user', 'skip') "
+                           "LIMIT 1").fetchone():
+            return False
+        meta = dict(con.execute("SELECT key, value FROM meta WHERE key LIKE 'localcv_%'"))
+    now = _localcv_stamp(localcv_path)
+    try:
+        return (abs(float(meta.get("localcv_mtime", 0)) - float(now["localcv_mtime"])) > 0.001
+                or meta.get("localcv_size") != now["localcv_size"])
+    except ValueError:
+        return True
 
 
 # ---------- updating ----------
@@ -835,6 +981,39 @@ def rematch(settings, again: bool = False, progress=None) -> MatchResult:
     try:
         with closing(connect(path)) as con:
             return match(con, cv, again=again, progress=progress)
+    finally:
+        cv.close()
+
+
+_auto_lock = threading.Lock()
+
+
+def rematch_if_localcv_changed(settings, progress=None) -> MatchResult | None:
+    """Match the titles not matched yet when localcv.db has changed since they were last
+    tried, and the search index is up to date (when it isn't, rebuilding the indexes
+    matches them afterwards). None when there was nothing to do, or it's already running."""
+    path = settings.resolved_releases_path
+    if not localcv_changed(path, settings.localcv_path):
+        return None
+    if not _auto_lock.acquire(blocking=False):
+        return None
+    try:
+        cv = _cv(settings)
+        try:
+            if cv.index_is_stale():
+                return None
+            with closing(connect(path)) as con:
+                return match(con, cv, progress=progress)
+        finally:
+            cv.close()
+    finally:
+        _auto_lock.release()
+
+
+def find_choices(settings, row: dict, query: str | None = None, number: str | None = None) -> list[Choice]:
+    cv = _cv(settings)
+    try:
+        return choices(cv, row, query, number, blacklist=settings.matching.publisher_blacklist)
     finally:
         cv.close()
 

@@ -38,7 +38,7 @@ from ..core.export import export_cbl, export_xlsx
 from ..core.cbldiff import cbl_changes
 from ..core.github import GitHub, GitHubError
 from ..core.learned import LearnedDB
-from ..core.listedits import TOP, apply_edits, list_key, row_id
+from ..core.listedits import TOP, apply_edits, list_key, move_row, row_id
 from ..core.localcv import LocalCV
 from ..core.matcher import (
     MISS, OK, REVIEW, Candidate, GroupMatch, ListMatch, Matcher, apply_to_series, date_label, fits_window,
@@ -1193,7 +1193,7 @@ def run(settings: Settings, native: bool = False, host: str = "127.0.0.1", port:
             saved = _edit_count(settings, lm)
             with dialogs_home, ui.dialog().props("no-backdrop-dismiss") as dialog, ui.card().classes("w-[34rem] max-w-full gap-3"):
                 ui.label("Forget your edits to this list?").classes("text-lg font-semibold")
-                ui.label(f"The {saved} saved edit(s) (deleted rows and added lines) are removed and the list is "
+                ui.label(f"The {saved} saved edit(s) (deleted, added and moved rows) are removed and the list is "
                          "matched again as the page has it. Picks you remembered stay, and so do replacements "
                          "(each has its own Forget replacement button).") \
                     .classes("text-sm")
@@ -1416,6 +1416,12 @@ def run(settings: Settings, native: bool = False, host: str = "127.0.0.1", port:
 
                 # ---- change this row's issue number (the list says 1.5, ComicVine has 1½) ----
                 with ui.row().classes("w-full items-center gap-2 no-wrap"):
+                    ui.label("Order").classes("text-sm font-semibold")
+                    order_box = ui.number(value=row_index + 1, min=1, max=len(lm.rows), step=1, format="%d") \
+                        .props("dense outlined").classes("w-24") \
+                        .tooltip(f"Where this row goes in the list: 1 to {len(lm.rows)}")
+                    order_btn = ui.button("Move").props("outline dense")
+                    ui.separator().props("vertical").classes("mx-2")
                     ui.label("Issue number").classes("text-sm font-semibold")
                     number_box = ui.input(value=row.entry.number).props("dense outlined").classes("w-36") \
                         .tooltip("Fractions work too: 1 1/2, 1½ and 1.5 are the same issue")
@@ -1454,6 +1460,24 @@ def run(settings: Settings, native: bool = False, host: str = "127.0.0.1", port:
                     refresh(lm, box, row_index)
                     dialog.close()
 
+                def change_order():
+                    try:
+                        to = int(order_box.value)
+                    except (TypeError, ValueError):
+                        ui.notify("Type the row number this issue should be", type="warning")
+                        return
+                    to = max(1, min(to, len(lm.rows)))
+                    if to == row_index + 1:
+                        ui.notify(f"It is already row {to}; type a different row number", type="warning")
+                        return
+                    new_idx, rid, after = move_row(lm, row_index, to - 1)
+                    _save_edit(settings, lm, "move", rid, after)
+                    ui.notify(f"{_pasted(row)} moved from row {row_index + 1} to row {new_idx + 1}.")
+                    refresh(lm, box, new_idx)
+                    dialog.close()
+
+                order_btn.on_click(change_order)
+                order_box.on("keydown.enter", change_order)
                 number_btn.on_click(change_number)
                 number_box.on("keydown.enter", change_number)
 
@@ -2197,7 +2221,7 @@ def run(settings: Settings, native: bool = False, host: str = "127.0.0.1", port:
                 with ui.tab_panel(saved_tab).classes("gap-4 px-0"):
                     redraw_saved = saved_lists_panel(settings, dialogs_home, reopen)
                 with ui.tab_panel(data_tab).classes("gap-4 px-0"):
-                    data_management_panel(settings)
+                    data_management_panel(settings, dialogs_home)
             tabs.on_value_change(lambda e: redraw_saved() if e.value == "Saved lists" or e.value is saved_tab else None)
 
     ui.run(title="CBL Studio", native=native, host=host, port=port, reload=False, show=show and not native,

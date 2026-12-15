@@ -64,6 +64,8 @@ def index_banner(settings: Settings) -> None:
             search_stale, credits, missing = await background.io_bound(index_status, settings)
         except Exception:  # a missing or unreadable localcv.db is reported where it's used
             return
+        if not search_stale and not missing:
+            await rematch_releases()
         if not search_stale and credits == "ok" and not missing:
             return
         parts = []
@@ -77,6 +79,17 @@ def index_banner(settings: Settings) -> None:
                        if parts else "") + added
                       + "Rebuilding takes a couple of minutes; avoid matching while it runs.")
         banner.visible = True
+
+    async def rematch_releases():
+        """A new localcv.db (or issues added) may have the weekly releases that weren't matched."""
+        try:
+            res = await background.io_bound(rel.rematch_if_localcv_changed, settings)
+        except Exception:  # Data management shows what's wrong with releases.db
+            return
+        if res and res.matched:
+            ui.notify(f"localcv.db has changed: {res.matched:,} more weekly release title(s) matched an issue "
+                      f"({res.unmatched:,} still not matched, in Data management).", type="positive",
+                      multi_line=True)
 
     async def run():
         button.disable()

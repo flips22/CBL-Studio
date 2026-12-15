@@ -101,3 +101,50 @@ def test_saved_sort_replays_and_collapses(matcher, learned):
     lm = matcher.match_list(parse_text("Fantastic Four (2023) #30\nFantastic Four (2023) #28").lists[0], (2025, 2026))
     assert apply_edits(lm, [("sort", "", "cover")], lambda t: None) == (1, 0)
     assert [r.entry.number for r in lm.rows] == ["28", "30"]
+
+
+def test_moved_rows_replay_on_a_fresh_match(matcher, learned):
+    from cblstudio.core.listedits import move_row
+
+    pl = _pl()
+    key = list_key("text", pl)
+    lm = matcher.match_list(pl, (2025, 2026))
+    # #30 (row 4) up to row 1, then the second #28 (now row 4) up to row 2.
+    new, rid, after = move_row(lm, 3, 0)
+    assert (new, after) == (0, TOP)
+    learned.add_list_edit(key, "move", rid, after)
+    new, rid, after = move_row(lm, 3, 1)
+    assert new == 1 and rid.endswith("|28|1") and after.endswith("|30|0")
+    learned.add_list_edit(key, "move", rid, after)
+    order = [r.entry.number for r in lm.rows]
+    assert order == ["30", "28", "28", "29"]
+    # Each row stays in its group, so its match moves with it.
+    assert all(i in r.group.member_idxs for i, r in enumerate(lm.rows))
+    assert [b.number for b in lm.to_reading_list().books] == order
+
+    fresh = matcher.match_list(_pl(), (2025, 2026))
+    assert apply_edits(fresh, learned.list_edits(key), _added(matcher)) == (2, 0)
+    assert [r.entry.number for r in fresh.rows] == order
+
+    # Down the list, and past the end (it goes last).
+    new, _, _ = move_row(fresh, 0, 99)
+    assert new == 3 and [r.entry.number for r in fresh.rows] == ["28", "28", "29", "30"]
+
+
+def test_a_move_survives_going_back_to_list_order(matcher):
+    from cblstudio.core.listedits import move_row
+
+    lm = matcher.match_list(_pl(), (2025, 2026))
+    lm.sort_rows("cover")
+    lm.sort_rows("list")
+    move_row(lm, 3, 0)
+    lm.sort_rows("cover")
+    lm.sort_rows("list")
+    assert [r.entry.number for r in lm.rows] == ["30", "28", "29", "28"]
+
+
+def test_a_move_whose_anchor_is_gone_changes_nothing(matcher):
+    lm = matcher.match_list(_pl(), (2025, 2026))
+    edits = [("move", row_id(lm, 0), "fantastic four|2023|99|0")]
+    assert apply_edits(lm, edits, lambda t: None) == (0, 1)
+    assert [r.entry.number for r in lm.rows] == ["28", "29", "28", "30"]

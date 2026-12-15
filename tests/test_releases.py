@@ -65,6 +65,9 @@ def test_parse_pack_reads_sections_and_publishers():
     ("Green Valley #09: Zippyshare | Mediafire | Mega", ("Green Valley", "09", "")),
     ("Spawn #275 : Go To Post", ("Spawn", "275", "")),
     ("Telos (TPB) (2016)", ("Telos", "1", "")),
+    ("Highlands Book 1 - 2", ("Highlands", "1", "")),  # books 1 and 2: the first
+    ("Karmen Part 1 - 2", ("Karmen", "1", "")),
+    ("Come Into Me Vol. #3", ("Come Into Me", "3", "")),
 ])
 def test_parse_title(title, expected):
     assert rel.parse_title(title) == expected
@@ -218,6 +221,7 @@ def test_similarity_and_publishers():
     assert rel.similarity("superman", "batman") < 0.78
     assert rel.publisher_fits("DC", "", "DC Comics")
     assert not rel.publisher_fits("Marvel", "", "DC Comics")
+    assert not rel.publisher_fits("Marvel", "", "Marvel UK/Panini UK")
     assert rel.publisher_fits("Indie", "DH", "Dark Horse Comics")
     assert rel.publisher_fits("Indie", "BOOM STUDIOS", "Boom! Studios")
     assert rel.publisher_fits("Indie", "2000AD", "Rebellion")
@@ -337,3 +341,83 @@ def test_opens_a_file_from_before_the_page_column(tmp_path):
         assert "url" in {r[1] for r in con.execute("PRAGMA table_info(release)")}
         rel.save_week(con, WEEK, "u", WEEK, rel.parse_pack(PAGE))
         assert con.execute("SELECT DISTINCT url FROM release").fetchall() == [("u",)]
+
+
+def _row(title, grp="DC", label="", week="2026-11-25"):
+    series, number, extra = rel.parse_title(title)
+    return {"id": 1, "week": week, "grp": grp, "label": label, "title": title, "series": series,
+            "number": number, "extra": extra, "year_hint": None, "url": ""}
+
+
+def test_a_section_is_its_publisher(settings):
+    """A title in the Marvel section is matched to a Marvel volume, unless another's has its name."""
+    cv = LocalCV(settings.localcv_path, settings.resolved_index_path)
+    try:
+        dated = rel._dated_issues(cv, date(2026, 11, 17), date(2026, 12, 3))
+        assert rel.match_by_date(_row("Uncanny X-Men #39", "Marvel"), date(2026, 11, 25), dated) == (339, 3)
+        # In the DC section, Marvel's only with the name exactly (a co-publication)
+        assert rel.match_by_date(_row("Uncanny X-Men #39", "DC"), date(2026, 11, 25), dated) == (339, 3)
+        assert rel.match_by_date(_row("X-Men #39", "DC"), date(2026, 11, 25), dated) is None
+        assert rel.match_by_date(_row("X-Men #39", "Marvel"), date(2026, 11, 25), dated) == (339, 3)
+    finally:
+        cv.close()
+
+
+def test_choices_for_a_title(settings):
+    with closing(sqlite3.connect(settings.localcv_path)) as con:  # as localcv.db has it
+        con.execute("ALTER TABLE cv_issue ADD COLUMN site_detail_url TEXT")
+        con.commit()
+    cv = LocalCV(settings.localcv_path, settings.resolved_index_path)
+    try:
+        # The volume with that issue on sale that week first; the 1963 one has no such date
+        got = rel.choices(cv, _row("Uncanny X-Men #39", "Marvel"))
+        assert [(c.volume.id, c.issue.id if c.issue else None, c.near) for c in got][:2] == \
+            [(3, 339, True), (4, 439, False)]
+        # In the DC section: Marvel's volumes are there, marked; a volume link finds just it
+        assert not any(c.fits_publisher for c in rel.choices(cv, _row("Uncanny X-Men #39", "DC")))
+        assert [c.volume.id for c in rel.choices(cv, _row("Uncanny X-Men #39", "DC"), query="4050-3")] == [3]
+        # An issue link: that issue's number; no number on the page: #1
+        got = rel.choices(cv, _row("Batman - Bad Seeds"), query="https://comicvine.gamespot.com/x/4000-101/")
+        assert got[0].issue.id == 101
+        got = rel.choices(cv, _row("Batman - Bad Seeds", week="2026-10-28"))
+        assert got[0].volume.id == 1 and got[0].issue.id == 102 and got[0].near
+        # A different number typed in
+        assert rel.choices(cv, _row("Batman - Bad Seeds"), number="2")[0].issue.id == 101
+    finally:
+        cv.close()
+
+
+def test_matched_again_when_localcv_changes(settings):
+    """Titles localcv.db didn't have are matched once it does: a newer localcv.db, or issues added."""
+    path = settings.resolved_releases_path
+    cv = LocalCV(settings.localcv_path, settings.resolved_index_path)
+    with closing(rel.connect(path)) as con:
+        rel.save_week(con, WEEK, "u", WEEK, rel.parse_pack(PAGE))
+        rel.match(con, cv)
+    cv.close()
+    assert "The Last Witch #1 (of #5)" in [r["title"] for r in rel.unmatched(path)]
+    assert not rel.localcv_changed(path, settings.localcv_path)  # just tried against this one
+    assert rel.rematch_if_localcv_changed(settings) is None
+
+    # localcv.db gets The Last Witch #1, on sale that week
+    with closing(sqlite3.connect(settings.localcv_path)) as con:
+        con.execute("INSERT INTO cv_issue VALUES (701, 7, NULL, '1', '2027-01-01', '2026-11-25', NULL)")
+        con.commit()
+    assert rel.localcv_changed(path, settings.localcv_path)
+    # The search index is out of date now: rebuilding the indexes matches them instead
+    assert rel.rematch_if_localcv_changed(settings) is None
+    cv = LocalCV(settings.localcv_path, settings.resolved_index_path)
+    cv.build_index()
+    cv.close()
+    res = rel.rematch_if_localcv_changed(settings)
+    assert res.matched >= 1 and _ids(path)["The Last Witch #1 (of #5)"] == 701
+    assert not rel.localcv_changed(path, settings.localcv_path)
+    assert rel.rematch_if_localcv_changed(settings) is None
+
+
+def test_nothing_to_match_means_no_change(settings, tmp_path):
+    assert not rel.localcv_changed(tmp_path / "none.db", settings.localcv_path)
+    path = settings.resolved_releases_path
+    with closing(rel.connect(path)) as con:
+        rel.save_week(con, WEEK, "u", WEEK, [])
+    assert not rel.localcv_changed(path, settings.localcv_path)  # no titles waiting

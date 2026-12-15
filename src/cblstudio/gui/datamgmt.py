@@ -14,7 +14,7 @@ from ..core import cvadd
 from ..core import releases as rel
 
 
-def data_management_panel(settings: Settings) -> None:
+def data_management_panel(settings: Settings, dialogs_home=None) -> None:
     if not settings.localcv_path:
         ui.label("Set localcv_path in cblstudio.toml first: this tab adds issues to it.").classes("text-sm")
         return
@@ -138,6 +138,8 @@ def data_management_panel(settings: Settings) -> None:
             ids.value = "\n".join(f"4000-{a.issue_id}" for a in done if a.error)
             ui.notify(f"Added {len(ok)} issue(s) to localcv.db", type="positive")
         await refresh()
+        if ok and releases_refresh:  # the weekly releases they belong to
+            await releases_refresh(rematch=True)
 
     async def put_back():
         reinject_btn.disable()
@@ -160,17 +162,20 @@ def data_management_panel(settings: Settings) -> None:
         ui.notify(f"Forgot {len(chosen)} issue(s); localcv.db keeps them", type="info")
         await refresh()
 
+    releases_refresh = None  # set below, once the Weekly releases section is built
     add_btn.on_click(add)
     reinject_btn.on_click(put_back)
     forget_btn.on_click(forget)
     ui.timer(0.1, refresh, once=True)
 
     ui.separator()
-    weekly_releases_section(settings)
+    releases_refresh = weekly_releases_section(settings, dialogs_home)
 
 
-def weekly_releases_section(settings: Settings) -> None:
-    """Read each week's pack from getcomics.org into releases.db and match its titles to localcv.db."""
+def weekly_releases_section(settings: Settings, dialogs_home=None):
+    """Read each week's pack from getcomics.org into releases.db and match its titles to localcv.db.
+    Returns its refresh, which (with rematch=True) first matches the titles not matched yet
+    when localcv.db has changed since they were last tried."""
     path = settings.resolved_releases_path
     ui.label("Weekly releases").classes("text-lg font-semibold")
     ui.label("Each week's pack on getcomics.org lists that week's new issues from DC, Marvel, Image and the "
@@ -195,8 +200,9 @@ def weekly_releases_section(settings: Settings) -> None:
 
     ui.label("Titles not matched to an issue").classes("text-base font-semibold mt-2")
     ui.label("Usually an issue localcv.db doesn't have yet (add it above, then Match again), or a collection "
-             "ComicVine names differently. Tick titles, then type the ComicVine issue to use, or mark them as "
-             "having none. Your picks are kept when matching runs again.").classes("text-sm text-gray-600")
+             "ComicVine names differently. Click a title to search for its volume, or tick titles and type the "
+             "ComicVine issue to use, or mark them as having none. Your picks are kept when matching runs again.") \
+        .classes("text-sm text-gray-600")
     with ui.row().classes("w-full items-end gap-2"):
         search = ui.input(placeholder="Filter").props("dense outlined clearable").classes("w-64")
         pick_id = ui.input("ComicVine issue", placeholder="4000-123456 or its address") \
@@ -216,9 +222,29 @@ def weekly_releases_section(settings: Settings) -> None:
     table.add_slot("body-cell-week", r'''
         <q-td :props="props"><a :href="props.row.url" target="_blank" class="text-primary">{{ props.value }}</a></q-td>
     ''')
+    table.add_slot("body-cell-title", r'''
+        <q-td :props="props"><a href="#" class="text-primary" @click.prevent="$parent.$emit('pick', props.row)"
+          >{{ props.value }}</a></q-td>
+    ''')
     search.bind_value_to(table, "filter")
 
-    async def refresh():
+    async def refresh(rematch: bool = False):
+        if rematch and not flags["busy"]:
+            flags["busy"] = True
+            spinner.visible = True
+            progress.text = "localcv.db has changed: matching the titles not matched yet…"
+            try:
+                res = await background.io_bound(rel.rematch_if_localcv_changed, settings)
+            except (rel.ReleasesError, OSError, sqlite3.Error) as e:
+                res, progress.text = None, f"Couldn't match: {e}"
+            finally:
+                flags["busy"] = False
+                spinner.visible = False
+            if res is not None:
+                progress.text = (f"localcv.db has changed: matched {res.matched:,} more title(s); "
+                                 f"{res.unmatched:,} still not matched.")
+            elif progress.text.startswith("localcv.db has changed"):
+                progress.text = ""
         try:
             st = await background.io_bound(rel.status, path)
             rows = await background.io_bound(rel.unmatched, path)
@@ -317,8 +343,126 @@ def weekly_releases_section(settings: Settings) -> None:
         ui.notify(f"{len(chosen)} title(s) won't show here again", type="info")
         await refresh()
 
+    def pick_dialog(row: dict) -> None:
+        """Volumes for one title, found by its name and ranked for its section and week, as in a
+        reading list's review: click Use this on the right one."""
+        home = dialogs_home if dialogs_home is not None else ui.element("div")
+        with home, ui.dialog().props("no-backdrop-dismiss") as dialog, ui.card().classes("w-[56rem] max-w-full gap-3"):
+            with ui.row().classes("w-full items-center no-wrap"):
+                ui.label(row["title"]).classes("text-lg font-semibold grow")
+                ui.button(icon="close", on_click=dialog.close).props("flat round dense").tooltip("Close (Esc)")
+            section = rel.SECTION_PUBLISHER.get(row["grp"])
+            with ui.row().classes("items-center gap-3 text-sm"):
+                ui.label(f"Week of {row['week']} · {row['grp']} section"
+                         + (f" · {row['label']}" if row.get("label") and not section else ""))
+                ui.link("Page it's listed on", row["url"], new_tab=True)
+            notes = []
+            if section:
+                notes.append(f"In the {row['grp']} section, so {section} volumes come first; other "
+                             "publishers' (a co-publication) after them.")
+            if "#" not in row["title"] and row["number"] == "1":
+                notes.append("The page gives no issue number, so it's #1.")
+            if notes:
+                ui.label(" ".join(notes)).classes("text-sm text-gray-500")
+            with ui.row().classes("w-full items-center no-wrap gap-2"):
+                query = ui.input(placeholder="Series name, or a ComicVine volume/issue link or ID",
+                                 value=row["series"]).classes("grow").props("dense outlined clearable")
+                number = ui.input("Issue", value=row["number"] or "1").props("dense outlined").classes("w-24")
+                search_btn = ui.button("Search").props("outline")
+            results = ui.column().classes("w-full gap-2")
+            with ui.row().classes("w-full items-center mt-2"):
+                async def none_here():
+                    await background.io_bound(rel.set_issue, path, [row["id"]], None, None)
+                    ui.notify(f"{row['title']} won't show here again", type="info")
+                    dialog.close()
+                    await refresh()
+
+                ui.button("No ComicVine issue", icon="block", on_click=none_here) \
+                    .props("outline dense no-caps").tooltip("A magazine, a digital-only chapter, …")
+                ui.space()
+                ui.button("Close", on_click=dialog.close).props("flat")
+
+            async def use(ch) -> None:
+                try:
+                    label = await background.io_bound(rel.pick_issue, settings, [row["id"]], ch.issue.id)
+                except rel.ReleasesError as e:
+                    ui.notify(str(e), type="warning", multi_line=True)
+                    return
+                ui.notify(f"{row['title']} is {label} now", type="positive")
+                dialog.close()
+                await refresh()
+
+            def card(ch) -> None:
+                v, iss = ch.volume, ch.issue
+                with ui.row().classes("w-full items-start no-wrap gap-3 border rounded p-2"):
+                    if iss and iss.image_url:
+                        ui.image(iss.image_url).classes("cover-thumb").props("fit=cover")
+                    else:
+                        ui.element("div").classes("cover-thumb")
+                    with ui.column().classes("gap-1 grow min-w-0"):
+                        ui.label(f"{v.name} ({v.start_year}) · {v.publisher} · {v.issue_count} issues") \
+                            .classes("font-medium")
+                        with ui.row().classes("gap-1 flex-wrap items-center"):
+                            if iss:
+                                day = iss.store_date or iss.cover_date
+                                kind = "fit" if ch.near else "off"
+                                which = "on sale" if iss.store_date else "cover date"
+                                ui.label(f"#{iss.number} · {day or 'no date'}").classes(f"chip chip-{kind} chip-this") \
+                                    .tooltip(f"{'Around' if ch.near else 'Not around'} the week of {row['week']} "
+                                             f"({which})")
+                            else:
+                                ui.label(f"#{number.value} · not in volume").classes("chip chip-missing chip-this") \
+                                    .tooltip("This volume has no issue with that number in localcv.db")
+                            if not ch.fits_publisher:
+                                ui.label("other publisher").classes("chip chip-off")
+                        with ui.row().classes("gap-3"):
+                            if iss:
+                                ui.link(f"Issue #{iss.number} on ComicVine", iss.url, new_tab=True).classes("text-sm")
+                            ui.link("Volume on ComicVine", f"https://comicvine.gamespot.com/volume/4050-{v.id}/",
+                                    new_tab=True).classes("text-sm")
+                    btn = ui.button("Use this", on_click=lambda c=ch: use(c)).props("" if ch.near else "outline")
+                    if not iss:
+                        btn.disable()
+                        btn.tooltip("No issue with this number: change the number, or add the issue from "
+                                    "ComicVine at the top of this tab")
+
+            async def run_search(_=None) -> None:
+                q = (query.value or "").strip()
+                search_btn.disable()
+                results.clear()
+                with results:
+                    ui.spinner()
+                try:
+                    found = await background.io_bound(rel.find_choices, settings, row,
+                                                      None if q == row["series"] else q or None, number.value)
+                except Exception as e:  # shown in the dialog; the log has the rest
+                    results.clear()
+                    with results:
+                        ui.label(f"Search failed: {type(e).__name__}: {e}").classes("text-sm text-red-700")
+                    raise
+                finally:
+                    search_btn.enable()
+                results.clear()
+                with results:
+                    if not found:
+                        ui.label(f"No volumes found for “{q or row['series']}”. Try fewer words, or paste a ComicVine link.").classes("text-sm text-gray-500")
+                        return
+                    ui.label(f"{len(found)} volume(s): those with issue #{number.value} around that week first") \
+                        .classes("text-sm text-gray-500")
+                    for ch in found:
+                        card(ch)
+
+            search_btn.on_click(run_search)
+            query.on("keydown.enter", run_search)
+            number.on("keydown.enter", run_search)
+            ui.timer(0.05, run_search, once=True)
+        dialog.on_value_change(lambda e: None if e.value else dialog.delete())
+        dialog.open()
+
+    table.on("pick", lambda e: pick_dialog(e.args))
     update_btn.on_click(run_update)
     rematch_btn.on_click(run_rematch)
     use_btn.on_click(use_issue)
     none_btn.on_click(no_issue)
-    ui.timer(0.2, refresh, once=True)
+    ui.timer(0.2, lambda: refresh(rematch=True), once=True)
+    return refresh

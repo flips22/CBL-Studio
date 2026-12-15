@@ -8,6 +8,7 @@ learned.db in the order you made them and replayed after the list is matched aga
     restore <row>          bring it back (a delete followed by a restore cancels out)
     add     <row> <text>   match `text` and put the rows after <row> ("" = the top)
     sort    "" <how>       sort by "cover" or "publish" date, or back to the list's order
+    move    <row> <after>  move the row to just after row <after> ("" = the top)
 
 A row is named by its series, start year, issue number and which occurrence of that
 issue it is, so the names stay the same when the list is matched again. An edit
@@ -64,6 +65,51 @@ def find_row(lm: ListMatch, rid: str) -> int | None:
     return None
 
 
+def _move_after(lm: ListMatch, idx: int, anchor_of: Callable[[], int | None]) -> int | None:
+    """Move row `idx` to just after the row `anchor_of()` names (None = the top), with the
+    anchor looked up while the moved row is out of the way (put last), so a move gives the
+    same names when it is made and when it is replayed. Returns its new position, or None
+    (nothing moved) if the anchor isn't there."""
+    n = len(lm.rows)
+    lm.reorder([i for i in range(n) if i != idx] + [idx])
+    try:
+        at = anchor_of()
+    except LookupError:
+        lm.reorder([n - 1 if i == idx else (i if i < idx else i - 1) for i in range(n)])  # put it back
+        return None
+    to = 0 if at is None else at + 1
+    lm.reorder(list(range(to)) + [n - 1] + list(range(to, n - 1)))
+    rows = lm.rows
+    if rows[to].seq is not None:  # a sorted list: keep the move when it goes back to its own order
+        before = rows[to - 1].seq if to > 0 and rows[to - 1].seq is not None else None
+        after = rows[to + 1].seq if to + 1 < n and rows[to + 1].seq is not None else None
+        if before is not None and after is not None:
+            rows[to].seq = (before + after) / 2
+        elif before is not None:
+            rows[to].seq = before + 1e-6
+        elif after is not None:
+            rows[to].seq = after - 1e-6
+    return to
+
+
+def move_row(lm: ListMatch, idx: int, position: int) -> tuple[int, str, str]:
+    """Move row `idx` so it becomes row `position` (0-based, clamped to the list).
+    Returns (its new position, the moved row's name, the name of the row it now follows
+    or TOP), the last two for the saved "move" edit."""
+    rid = row_id(lm, idx)
+    to = max(0, min(position, len(lm.rows) - 1))
+    anchor = [TOP]
+
+    def name_anchor() -> int | None:
+        if to == 0:
+            return None
+        anchor[0] = row_id(lm, to - 1)
+        return to - 1
+
+    new = _move_after(lm, idx, name_anchor)
+    return new, rid, anchor[0]
+
+
 def apply_edits(lm: ListMatch, edits: list[tuple[str, str, str]],
                 match_lines: Callable[[str], ListMatch]) -> tuple[int, int]:
     """Replay saved edits (kind, row, text) on a freshly matched list.
@@ -86,6 +132,24 @@ def apply_edits(lm: ListMatch, edits: list[tuple[str, str, str]],
                 skipped += 1
                 continue
             lm.insert_rows(pos, sub)
+            applied += 1
+        elif kind == "move":
+            at = find_row(lm, rid)
+            if at is None:
+                skipped += 1
+                continue
+
+            def find_anchor(after=text) -> int | None:
+                if after == TOP:
+                    return None
+                i = find_row(lm, after)
+                if i is None:
+                    raise LookupError(after)
+                return i
+
+            if _move_after(lm, at, find_anchor) is None:
+                skipped += 1
+                continue
             applied += 1
         elif kind == "sort":
             lm.sort_rows(text)
