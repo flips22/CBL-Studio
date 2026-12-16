@@ -87,6 +87,11 @@ def _env(settings: Settings) -> Settings:
     settings.mylar_api_key = (os.environ.get("CBLSTUDIO_MYLAR_API_KEY") or settings.mylar_api_key).strip()
     settings.comicvine_api_key = (os.environ.get("CBLSTUDIO_COMICVINE_API_KEY") or settings.comicvine_api_key).strip()
     settings.password = os.environ.get("CBLSTUDIO_PASSWORD") or settings.password  # spaces count in a password
+    # Where localcv.db is (the Docker image sets it when a /comicvine folder is mapped in).
+    # The indexes and releases.db go next to it unless the file names them.
+    localcv = (os.environ.get("CBLSTUDIO_LOCALCV_PATH") or "").strip()
+    if localcv:
+        settings.localcv_path = Path(localcv).expanduser()
     return settings
 
 

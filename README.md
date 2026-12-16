@@ -123,13 +123,24 @@ IP and Mylar's port (`localhost` is the container itself). Updates show in the D
 tab like other containers: click **apply update**. Back up `learned.db`; the appdata
 backup plugin covers it.
 
+**localcv.db in a share of its own.** At about 3 GB, `localcv.db` and the indexes
+built from it are nearly all of the app's folder, and you can always download them
+again, so you may not want the appdata backup copying them each time. Make a share
+for them (say `comicvine`, with the cache pool as its primary storage, since the app
+does many small reads), put `localcv.db` in it, and set **ComicVine database folder**
+to `/mnt/user/comicvine`. The indexes and `releases.db` are then built there, and
+appdata keeps only your own files (`learned.db`, the config, exports), a few MB. Map
+the folder, not the file: a newer `localcv.db` copied over a mapped file isn't seen
+until the container restarts.
+
 **Folders.** Inside the container everything is under `/data` (`./data` on your
 computer):
 
 | In `/data` | What it is |
 | --- | --- |
-| `localcv.db` | the ComicVine database you supply |
+| `localcv.db` | the ComicVine database you supply (or in `/comicvine`, below) |
 | `cblstudio-index.db`, `cblstudio-credits.db` | indexes built from it (rebuilt on request) |
+| `releases.db` | weekly releases, matched to localcv.db |
 | `learned.db` | learned matches, saved list edits and Saved lists: back this up |
 | `cblstudio-pages.db` | saved copies of followed pages (timelines, events); safe to delete |
 | `cblstudio.toml` | settings, written on the first start |
@@ -139,8 +150,10 @@ computer):
 You can map other folders over these in `compose.yaml` (commented examples are
 there): your library's reading-lists folder over `/data/output`, so exported CBLs
 land where Kavita, Komga or Mylar read them; a CBL-ReadingLists clone at
-`/data/CBL-ReadingLists` (read-only is fine) for `seed`; or a `localcv.db` kept
-elsewhere over `/data/localcv.db` (the indexes are still written to `/data`).
+`/data/CBL-ReadingLists` (read-only is fine) for `seed`; or a folder of its own for
+the ComicVine data at `/comicvine`: `localcv.db` is then read from there, and the
+indexes and `releases.db` are kept there too (`CBLSTUDIO_LOCALCV_PATH` names another
+place for `localcv.db`, inside or outside Docker).
 
 Outside Docker, `cblstudio gui` listens on this computer only and needs no password.
 `--host 0.0.0.0` opens it to your network, and then a password is needed: set

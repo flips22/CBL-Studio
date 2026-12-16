@@ -18,6 +18,25 @@ def test_environment_overrides_only_when_set(tmp_path, monkeypatch):
     assert (s.github_token, s.mylar_url) == ("envtoken", "http://host.docker.internal:8090/")
 
 
+def test_localcv_folder_from_the_environment(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    cfg = tmp_path / "cblstudio.toml"
+    cfg.write_text('localcv_path = "localcv.db"\nlearned_path = "learned.db"\n', encoding="utf-8")
+    monkeypatch.setenv("CBLSTUDIO_LOCALCV_PATH", "")
+    s = load_settings(cfg)
+    assert s.localcv_path == tmp_path / "localcv.db" and s.resolved_index_path == tmp_path / "cblstudio-index.db"
+
+    # A ComicVine folder mapped in (Docker): the indexes and releases.db go with it, your files stay.
+    monkeypatch.setenv("CBLSTUDIO_LOCALCV_PATH", "/comicvine/localcv.db")
+    s = load_settings(cfg)
+    assert s.localcv_path == Path("/comicvine/localcv.db")
+    assert s.resolved_index_path == Path("/comicvine/cblstudio-index.db")
+    assert s.resolved_releases_path == Path("/comicvine/releases.db")
+    assert s.learned_path == tmp_path / "learned.db"
+    assert s.resolved_page_cache_path == tmp_path / "cblstudio-pages.db"
+
+
 def test_save_publisher_blacklist_keeps_the_rest_of_the_file(tmp_path):
     from cblstudio.config import save_publisher_blacklist
 

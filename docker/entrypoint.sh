@@ -5,6 +5,13 @@
 #   anything else   passed to the cblstudio command, e.g. "seed /data/CBL-ReadingLists"
 set -e
 
+# A ComicVine folder mapped in at /comicvine (say a share of its own, kept out of appdata
+# backups): localcv.db is read from there, and the indexes and releases.db built from it
+# are kept there too. Your own files (learned.db, the config, exports) stay in /data.
+if [ -z "$CBLSTUDIO_LOCALCV_PATH" ] && [ -d /comicvine ]; then
+    export CBLSTUDIO_LOCALCV_PATH=/comicvine/localcv.db
+fi
+
 # PUID / PGID (e.g. 99 / 100 on Unraid): run as that user, so the files written to /data
 # belong to it and not to root. Files already in /data (but not in folders mapped over
 # it, such as a library's reading-lists folder) are handed to that user first.
@@ -17,6 +24,7 @@ if [ -n "$PUID" ] && [ "$(id -u)" = "0" ]; then
         echo "$mounts" | grep -qxF "$f" && continue  # mapped in from elsewhere: leave it alone
         chown -R "$PUID:$PGID" "$f" 2>/dev/null || true
     done
+    [ -d /comicvine ] && { chown -R "$PUID:$PGID" /comicvine 2>/dev/null || true; }
     export HOME=/data
     exec setpriv --reuid="$PUID" --regid="$PGID" --clear-groups "$0" "$@"
 fi
@@ -32,7 +40,7 @@ if [ ! -f "$CONFIG" ]; then
     echo "Created $CONFIG. Edit it to change settings (restart the container afterwards)."
 fi
 
-LOCALCV=$(sed -n 's/^localcv_path *= *"\(.*\)"/\1/p' "$CONFIG" | head -n 1)
+LOCALCV=${CBLSTUDIO_LOCALCV_PATH:-$(sed -n 's/^localcv_path *= *"\(.*\)"/\1/p' "$CONFIG" | head -n 1)}
 case "$LOCALCV" in
     "") LOCALCV=/data/localcv.db ;;
     /*) ;;

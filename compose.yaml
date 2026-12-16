@@ -26,8 +26,9 @@ services:
       # - /path/to/comics/ReadingLists:/data/output
       # A clone of CBL-ReadingLists, for "docker compose run --rm cblstudio seed /data/CBL-ReadingLists":
       # - /path/to/CBL-ReadingLists:/data/CBL-ReadingLists:ro
-      # A localcv.db kept elsewhere (the indexes are still written to ./data):
-      # - /path/to/localcv.db:/data/localcv.db
+      # localcv.db in a folder of its own (kept out of backups of ./data, say). The indexes
+      # and releases.db built from it are kept there too:
+      # - /path/to/comicvine:/comicvine
     environment:
       # The password asked for before any page opens. Changing it signs everyone out.
       CBLSTUDIO_PASSWORD: ${CBLSTUDIO_PASSWORD:-}
