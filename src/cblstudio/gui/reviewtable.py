@@ -1,4 +1,4 @@
-"""The chart + table + Mylar buttons shared by Year in Review and the People and Characters tabs."""
+"""The chart + table + Mylar buttons shared by Year in Review and the People, Characters and Teams tabs."""
 
 from __future__ import annotations
 
@@ -48,7 +48,7 @@ class ReviewTable:
 
     With by_issue_year, the chart counts issues by the year they came out (given to
     set_volumes() as `issue_years`, {volume id: {year: issues}}) instead of volumes by
-    start year: for the People and Characters tabs, where a 2015 cover for a 1937
+    start year: for the People, Characters and Teams tabs, where a 2015 cover for a 1937
     volume belongs in 2015.
 
     With weekly releases (releases.db, Data management), a Releases column counts each

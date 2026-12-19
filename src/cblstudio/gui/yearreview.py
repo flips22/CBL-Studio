@@ -1,4 +1,4 @@
-"""The Year in Review, People and Characters tabs: volumes compared with your Mylar."""
+"""The Year in Review, People, Characters and Teams tabs: volumes compared with your Mylar."""
 
 from __future__ import annotations
 
@@ -84,11 +84,11 @@ def year_review_panel(settings: Settings, dialogs_home) -> None:
     types_box.on_value_change(lambda _: table.refresh() if table.volumes else None)
 
 
-# ---------- People and Characters ----------
+# ---------- People, Characters and Teams ----------
 
 def credits_review_panel(settings: Settings, dialogs_home, kind: str, blacklist=None) -> None:
-    """The People tab (kind="person") or the Characters tab (kind="character")."""
-    noun = "person" if kind == "person" else "character"
+    """The People tab (kind="person"), the Characters tab ("character") or the Teams tab ("team")."""
+    noun = {"person": "person", "character": "character", "team": "team"}[kind]
     if not settings.localcv_path:
         ui.label("Set localcv_path in cblstudio.toml first.").classes("text-red-800")
         return
@@ -99,7 +99,7 @@ def credits_review_panel(settings: Settings, dialogs_home, kind: str, blacklist=
 
     ui.label("Every volume a creator worked on, and which ones you have in Mylar."
              if kind == "person" else
-             "Every volume a character appears in, and which ones you have in Mylar.") \
+             f"Every volume a {noun} appears in, and which ones you have in Mylar.") \
         .classes("text-sm text-gray-500")
 
     # The credits index has to exist first.
@@ -164,8 +164,8 @@ def credits_review_panel(settings: Settings, dialogs_home, kind: str, blacklist=
         status = await background.io_bound(_with_cv, settings, cr.credits_status)
         build_row.visible = status != "ok"
         if status == "old":
-            build_label.text = ("Rebuild the credits index to chart the years their issues came out "
-                                "(this version keeps those years). It takes about a minute.")
+            build_label.text = ("Rebuild the credits index: this version also keeps teams and the years "
+                                "their issues came out. It takes about a minute.")
         if status == "missing":
             build_label.text = ("The credits index hasn't been built yet. It reads every issue's credits "
                                 "from localcv.db once, which takes about a minute.")
@@ -219,7 +219,7 @@ def credits_review_panel(settings: Settings, dialogs_home, kind: str, blacklist=
         credit = found[credit_id]
         current["credit"] = credit
         export_btn.visible = True
-        prefix = "4005" if kind == "character" else "4040"
+        prefix = cr.URL_PREFIX[kind]
         heading.content = (f'<a href="{credit.url(kind)}" target="_blank"><b>{credit.name}</b></a> '
                            f"· ComicVine {prefix}-{credit.id}")
         table.spinner.visible = True

@@ -2,7 +2,7 @@
 
 Changes are written to [matching] publisher_blacklist in cblstudio.toml and used
 straight away: matching never suggests those publishers' volumes, and the People and
-Characters tabs hide them (with "Hide blacklisted publishers" ticked).
+Characters and Teams tabs hide them (with "Hide blacklisted publishers" ticked).
 """
 
 from __future__ import annotations
@@ -74,7 +74,7 @@ class Blacklist:
                 ui.card().classes("w-[40rem] max-w-full gap-2"):
             ui.label("Publisher blacklist").classes("text-lg font-semibold")
             ui.label("Matching never suggests volumes from these publishers (mostly foreign reprints), and "
-                     "the People and Characters tabs can hide them. Saved in cblstudio.toml.") \
+                     "the People, Characters and Teams tabs can hide them. Saved in cblstudio.toml.") \
                 .classes("text-sm text-gray-500")
             with ui.row().classes("w-full items-center gap-2 no-wrap"):
                 pick = ui.select([o for o in options if o not in self], with_input=True, multiple=True,

@@ -3,7 +3,8 @@
 Reads straight from localcv.db, so no separate cache database is needed. Each volume
 gets a type from its ComicVine description, using the rules of findType in
 mylar-league (themselves adapted from Mylar): Print, Digital, TPB, GN, HC, One-Shot,
-Reprint, or None when the description says nothing either way.
+Reprint, or None when the description says nothing either way. Marvel's Infinity Comics
+(a volume named "... Infinity Comic") are a type of their own, Infinity.
 """
 
 from __future__ import annotations
@@ -16,9 +17,10 @@ from datetime import date
 
 from .localcv import LocalCV, _int
 
-ALL_TYPES = ["Print", "One-Shot", "Digital", "GN", "TPB", "HC", "Reprint", "None"]
+ALL_TYPES = ["Print", "One-Shot", "Digital", "Infinity", "GN", "TPB", "HC", "Reprint", "None"]
 # The old config's default: leave out collections and reprints.
-DEFAULT_TYPES = ["One-Shot", "Print", "None", "Digital", "GN"]
+DEFAULT_TYPES = ["One-Shot", "Print", "None", "Digital", "Infinity", "GN"]
+INFINITY_RE = re.compile(r"\binfinity comics?\b", re.I)
 DEFAULT_PUBLISHERS = [31, 10]  # Marvel, DC Comics
 
 
@@ -62,7 +64,10 @@ def classify(name: str | None, description: str | None, issue_count: int, start_
     collects (in the description, the first issue's description, or the series name,
     such as Omnibus, Epic Collection, Facsimile Edition) becomes a Reprint.
     localcv.db has no decks, so deck and issue_deck are usually None.
+    A volume named "... Infinity Comic" is Infinity, whatever else it says.
     """
+    if INFINITY_RE.search(name or ""):
+        return "Infinity"
     this_year = this_year or date.today().year
     desc = _plain(description)
     head = desc[:60].lower()

@@ -61,7 +61,7 @@ def cmd_index(args, settings: Settings) -> None:
     if not args.no_credits:
         from .core.credits import build_credits, credits_path
 
-        print(f"Building {credits_path(cv)} (the People and Characters tabs) ...")
+        print(f"Building {credits_path(cv)} (the People, Characters and Teams tabs) ...")
         chars, people = build_credits(cv, progress=lambda d, t: print(f"  {d:,} of {t:,} issues", end="\r"))
         print(f"\nIndexed credits for {chars:,} characters and {people:,} people.")
     from .core import releases as rel

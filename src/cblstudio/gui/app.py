@@ -2157,6 +2157,7 @@ def run(settings: Settings, native: bool = False, host: str = "127.0.0.1", port:
                 week_tab = ui.tab("Week in Review")
                 people_tab = ui.tab("People")
                 chars_tab = ui.tab("Characters")
+                teams_tab = ui.tab("Teams")
                 saved_tab = ui.tab("Saved lists")
                 data_tab = ui.tab("Data management")
             with ui.tab_panels(tabs, value=lists_tab).classes("w-full"):
@@ -2218,6 +2219,8 @@ def run(settings: Settings, native: bool = False, host: str = "127.0.0.1", port:
                     credits_review_panel(settings, dialogs_home, "person", blacklist)
                 with ui.tab_panel(chars_tab).classes("gap-4 px-0"):
                     credits_review_panel(settings, dialogs_home, "character", blacklist)
+                with ui.tab_panel(teams_tab).classes("gap-4 px-0"):
+                    credits_review_panel(settings, dialogs_home, "team", blacklist)
                 with ui.tab_panel(saved_tab).classes("gap-4 px-0"):
                     redraw_saved = saved_lists_panel(settings, dialogs_home, reopen)
                 with ui.tab_panel(data_tab).classes("gap-4 px-0"):

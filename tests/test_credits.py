@@ -152,3 +152,43 @@ def test_appearances_as_a_reading_list(localcv_path):
         assert rl.books[0].volume == "2025" and rl.books[0].year == issues[0][1][:4]
     finally:
         cv.close()
+
+
+def test_teams_like_characters(credit_cv):
+    with closing(sqlite3.connect(credit_cv.path)) as con, con:
+        con.execute("ALTER TABLE cv_issue ADD COLUMN team_credits TEXT")
+        ff = json.dumps([{"id": 1621, "name": "Fantastic Four"}])
+        con.execute("UPDATE cv_issue SET team_credits = ? WHERE id IN (11, 12, 21)", (ff,))
+        con.execute("UPDATE cv_issue SET team_credits = ? WHERE id = 31",
+                    (json.dumps([{"id": 1621, "name": "Fantastic Four"}, {"id": 1621, "name": "Fantastic Four"}]),))
+    os.utime(credit_cv.path)
+    cr.build_credits(credit_cv)
+    team = cr.search(credit_cv, "team", "fantastic")
+    assert [(t.id, t.volumes, t.issues) for t in team] == [(1621, 3, 4)]  # listed twice on #31: one issue
+    assert team[0].url("team") == "https://comicvine.gamespot.com/team/4060-1621/"
+    rows = {r.volume.name: (r.issues, r.years) for r in cr.volumes_for(credit_cv, "team", 1621)}
+    assert rows == {"Fantastic Four": (2, {2009: 2}), "FF": (1, {2011: 1}), "Fantastic Four Omnibus": (1, {2015: 1})}
+    vols = [r.volume for r in cr.volumes_for(credit_cv, "team", 1621)]
+    assert [a.number for a in cr.appearances(credit_cv, "team", 1621, vols)] == ["570", "571", "1", "1"]
+    # Characters and people are unchanged.
+    assert cr.search(credit_cv, "character", "reed")[0].issues == 3
+
+
+def test_a_localcv_without_team_credits_has_no_teams(credit_cv):
+    cr.build_credits(credit_cv)
+    assert cr.search(credit_cv, "team", "fantastic") == []
+    with closing(sqlite3.connect(cr.credits_path(credit_cv))) as db, db:  # an index from before teams
+        db.execute("DROP TABLE team_volume")
+    assert cr.volumes_for(credit_cv, "team", 1621) == []
+
+
+def test_added_issues_update_team_credits(credit_cv):
+    with closing(sqlite3.connect(credit_cv.path)) as con, con:
+        con.execute("ALTER TABLE cv_issue ADD COLUMN team_credits TEXT")
+    cr.build_credits(credit_cv)
+    with closing(sqlite3.connect(credit_cv.path)) as con, con:
+        con.execute("INSERT INTO cv_issue VALUES (13, 1, NULL, '572', '2009-12-01', NULL, '[]', NULL, ?)",
+                    (json.dumps([{"id": 1621, "name": "Fantastic Four"}]),))
+    cr.refresh_credits_volumes(credit_cv, [1])
+    assert [(t.volumes, t.issues) for t in cr.search(credit_cv, "team", "fantastic")] == [(1, 1)]
+    assert cr.search(credit_cv, "character", "reed")[0].issues == 3

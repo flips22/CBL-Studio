@@ -182,8 +182,8 @@ def weekly_releases_section(settings: Settings, dialogs_home=None):
              "indie publishers (before April 2020, each publisher's own week post). \"Update weeks\" reads every "
              "week since 2015 that isn't read yet (and the last three again, for late or updated packs), a page "
              "every couple of seconds, and matches each title "
-             "to a localcv.db issue. Only the titles are read. Year in Review, Week in Review, People and "
-             "Characters can then show just the releases.").classes("text-sm text-gray-600")
+             "to a localcv.db issue. Only the titles are read. Year in Review, Week in Review, People, "
+             "Characters and Teams can then show just the releases.").classes("text-sm text-gray-600")
     ui.label(f"Kept in {path}: a file of its own, so it can be shared. Someone who gets it runs "
              "\"Update weeks\" for the newer weeks.").classes("text-xs text-gray-500")
     st_label = ui.label().classes("text-sm font-semibold")

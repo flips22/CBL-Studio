@@ -1,12 +1,14 @@
-"""The People and Characters tabs: every volume a creator worked on or a character appears in.
+"""The People, Characters and Teams tabs: every volume a creator worked on, or a character
+or team appears in.
 
-localcv.db keeps the credits as JSON on each issue (character_credits, person_credits).
+localcv.db keeps the credits as JSON on each issue (character_credits, team_credits,
+person_credits).
 Reading all of them takes a few minutes, so they are gathered once into
 cblstudio-credits.db, next to the search index:
 
-    character(id, name, volumes, issues)
+    character(id, name, volumes, issues)           (and team, the same)
     person(id, name, volumes, issues)
-    character_volume(character_id, volume_id, issues, years)
+    character_volume(character_id, volume_id, issues, years)   (and team_volume)
     person_volume(person_id, volume_id, issues, roles, years)   -- roles: "writer, cover"
 
 years is when those issues came out, "2015:3,2016:1" (cover year: issue count), so a
@@ -29,8 +31,11 @@ from typing import Callable
 from .localcv import LocalCV, source_changed
 from .yearreview import ReviewVolume, load_volumes_by_id
 
-CREDITS_SCHEMA = 2  # 2: years of the credited issues
-KINDS = ("character", "person")
+CREDITS_SCHEMA = 3  # 2: years of the credited issues; 3: teams
+KINDS = ("character", "team", "person")
+# Kinds credited without roles: the issue column their credits are in.
+APPEAR_COLUMNS = {"character": "character_credits", "team": "team_credits"}
+URL_PREFIX = {"character": "4005", "team": "4060", "person": "4040"}
 
 
 def credits_path(cv: LocalCV) -> Path:
@@ -87,107 +92,135 @@ def _roles(role: str | None) -> list[str]:
     return [r.strip().lower() for r in (role or "").split(",") if r.strip()]
 
 
+class _Gather:
+    """Credits counted per volume, for cblstudio-credits.db's *_volume tables."""
+
+    def __init__(self):
+        self.names: dict[str, dict[int, str]] = {k: {} for k in KINDS}
+        self.rows: dict[str, list[tuple]] = {k: [] for k in KINDS}
+        self.start(None)
+
+    def start(self, vid) -> None:
+        self.vid = vid
+        self.counts: dict[str, Counter] = {k: Counter() for k in KINDS}
+        self.roles: dict[int, set[str]] = defaultdict(set)
+        self.years: dict[tuple, Counter] = defaultdict(Counter)
+
+    def issue(self, cover, texts: dict[str, str | None]) -> None:
+        year = _year(cover)
+        for kind in APPEAR_COLUMNS:
+            seen = set()
+            for c in _credits(texts.get(kind)):
+                cid = c.get("id")
+                if isinstance(cid, int) and cid not in seen:
+                    seen.add(cid)
+                    self.counts[kind][cid] += 1
+                    if year:
+                        self.years[(kind, cid)][year] += 1
+                    self.names[kind].setdefault(cid, c.get("name") or "")
+        seen = set()
+        for p in _credits(texts.get("person")):
+            pid = p.get("id")
+            if isinstance(pid, int):
+                if pid not in seen:  # one person can have several roles on an issue
+                    self.counts["person"][pid] += 1
+                    seen.add(pid)
+                    if year:
+                        self.years[("person", pid)][year] += 1
+                self.roles[pid].update(_roles(p.get("role")))
+                self.names["person"].setdefault(pid, p.get("name") or "")
+
+    def flush(self) -> None:
+        if self.vid is None:
+            return
+        for kind in APPEAR_COLUMNS:
+            self.rows[kind] += [(i, self.vid, n, _years_text(self.years.get((kind, i))))
+                                for i, n in self.counts[kind].items()]
+        self.rows["person"] += [(i, self.vid, n, ", ".join(sorted(self.roles[i])),
+                                 _years_text(self.years.get(("person", i))))
+                                for i, n in self.counts["person"].items()]
+
+    def write(self, out: sqlite3.Connection) -> None:
+        for kind in APPEAR_COLUMNS:
+            out.executemany(f"INSERT INTO {kind}_volume VALUES (?,?,?,?)", self.rows[kind])
+        out.executemany("INSERT INTO person_volume VALUES (?,?,?,?,?)", self.rows["person"])
+        for k in KINDS:
+            self.rows[k].clear()
+
+    def pending(self) -> int:
+        return max(len(r) for r in self.rows.values())
+
+
+def _credit_columns(cv: LocalCV) -> dict[str, str]:
+    """The issue column of each kind's credits ("NULL" when localcv.db hasn't one)."""
+    cols = {r[1] for r in cv.db.execute("PRAGMA table_info(cv_issue)")}
+    want = {**APPEAR_COLUMNS, "person": "person_credits"}
+    return {k: (c if c in cols else "NULL") for k, c in want.items()}
+
+
+def _tables_sql() -> str:
+    simple = "".join(f"""
+        CREATE TABLE IF NOT EXISTS {k}(id INTEGER PRIMARY KEY, name TEXT, volumes INTEGER, issues INTEGER);
+        CREATE TABLE IF NOT EXISTS {k}_volume({k}_id INTEGER, volume_id INTEGER, issues INTEGER, years TEXT);
+        CREATE INDEX IF NOT EXISTS {k}_volume_id ON {k}_volume({k}_id);""" for k in APPEAR_COLUMNS)
+    return simple + """
+        CREATE TABLE IF NOT EXISTS person(id INTEGER PRIMARY KEY, name TEXT, volumes INTEGER, issues INTEGER);
+        CREATE TABLE IF NOT EXISTS person_volume(person_id INTEGER, volume_id INTEGER, issues INTEGER, roles TEXT,
+                                                 years TEXT);
+        CREATE INDEX IF NOT EXISTS person_volume_id ON person_volume(person_id);"""
+
+
 def build_credits(cv: LocalCV, progress: Callable[[int, int], None] | None = None) -> tuple[int, int]:
     """Gather every issue's credits into cblstudio-credits.db.
 
     Returns (characters, people). progress(done, total) is called with issue counts.
     """
-    cols = {r[1] for r in cv.db.execute("PRAGMA table_info(cv_issue)")}
-    char_col = "character_credits" if "character_credits" in cols else "NULL"
-    person_col = "person_credits" if "person_credits" in cols else "NULL"
+    cols = _credit_columns(cv)
     total = cv.db.execute("SELECT COUNT(*) FROM cv_issue").fetchone()[0]
 
     path = credits_path(cv)
     tmp = path.with_suffix(".tmp")
     tmp.unlink(missing_ok=True)
     out = sqlite3.connect(tmp)
-    out.executescript(
-        """
-        PRAGMA journal_mode=OFF; PRAGMA synchronous=OFF;
-        CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT);
-        CREATE TABLE character(id INTEGER PRIMARY KEY, name TEXT, volumes INTEGER, issues INTEGER);
-        CREATE TABLE person(id INTEGER PRIMARY KEY, name TEXT, volumes INTEGER, issues INTEGER);
-        CREATE TABLE character_volume(character_id INTEGER, volume_id INTEGER, issues INTEGER, years TEXT);
-        CREATE TABLE person_volume(person_id INTEGER, volume_id INTEGER, issues INTEGER, roles TEXT,
-                                   years TEXT);
-        """
-    )
-    names: dict[str, dict[int, str]] = {"character": {}, "person": {}}
-    totals: dict[str, Counter] = {"character": Counter(), "person": Counter()}
-    vol_counts: dict[str, Counter] = {"character": Counter(), "person": Counter()}
-    char_rows: list[tuple] = []
-    person_rows: list[tuple] = []
-
-    def flush_volume(vid, chars: Counter, people: Counter, roles: dict[int, set[str]],
-                     years: dict[tuple, Counter]) -> None:
-        for cid, n in chars.items():
-            char_rows.append((cid, vid, n, _years_text(years.get(("c", cid)))))
-            vol_counts["character"][cid] += 1
-            totals["character"][cid] += n
-        for pid, n in people.items():
-            person_rows.append((pid, vid, n, ", ".join(sorted(roles[pid])), _years_text(years.get(("p", pid)))))
-            vol_counts["person"][pid] += 1
-            totals["person"][pid] += n
-
-    current = None
-    chars: Counter = Counter()
-    people: Counter = Counter()
-    roles: dict[int, set[str]] = defaultdict(set)
-    years: dict[tuple, Counter] = defaultdict(Counter)
+    out.executescript("PRAGMA journal_mode=OFF; PRAGMA synchronous=OFF;"
+                      "CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT);")
+    g = _Gather()
     done = 0
-    rows = cv.db.execute(
-        f"SELECT volume_id, cover_date, {char_col}, {person_col} FROM cv_issue ORDER BY volume_id")
-    for vid, cover, ctext, ptext in rows:
-        if vid != current:
-            if current is not None:
-                flush_volume(current, chars, people, roles, years)
-            current, chars, people = vid, Counter(), Counter()
-            roles, years = defaultdict(set), defaultdict(Counter)
-        year = _year(cover)
-        for c in _credits(ctext):
-            cid = c.get("id")
-            if isinstance(cid, int):
-                chars[cid] += 1
-                if year:
-                    years[("c", cid)][year] += 1
-                names["character"].setdefault(cid, c.get("name") or "")
-        seen = set()
-        for p in _credits(ptext):
-            pid = p.get("id")
-            if isinstance(pid, int):
-                if pid not in seen:  # one person can have several roles on an issue
-                    people[pid] += 1
-                    seen.add(pid)
-                    if year:
-                        years[("p", pid)][year] += 1
-                roles[pid].update(_roles(p.get("role")))
-                names["person"].setdefault(pid, p.get("name") or "")
+    rows = cv.db.execute(f"SELECT volume_id, cover_date, {cols['character']}, {cols['team']}, {cols['person']} "
+                         "FROM cv_issue ORDER BY volume_id")
+    for kind in APPEAR_COLUMNS:
+        out.execute(f"CREATE TABLE {kind}(id INTEGER PRIMARY KEY, name TEXT, volumes INTEGER, issues INTEGER)")
+        out.execute(f"CREATE TABLE {kind}_volume({kind}_id INTEGER, volume_id INTEGER, issues INTEGER, years TEXT)")
+    out.execute("CREATE TABLE person(id INTEGER PRIMARY KEY, name TEXT, volumes INTEGER, issues INTEGER)")
+    out.execute("CREATE TABLE person_volume(person_id INTEGER, volume_id INTEGER, issues INTEGER, roles TEXT, "
+                "years TEXT)")
+    for vid, cover, ctext, ttext, ptext in rows:
+        if vid != g.vid:
+            g.flush()
+            g.start(vid)
+        g.issue(cover, {"character": ctext, "team": ttext, "person": ptext})
         done += 1
         if done % 20000 == 0:
-            if len(char_rows) > 50000 or len(person_rows) > 50000:
-                out.executemany("INSERT INTO character_volume VALUES (?,?,?,?)", char_rows)
-                out.executemany("INSERT INTO person_volume VALUES (?,?,?,?,?)", person_rows)
-                char_rows.clear()
-                person_rows.clear()
+            if g.pending() > 50000:
+                g.write(out)
             if progress:
                 progress(done, total)
-    if current is not None:
-        flush_volume(current, chars, people, roles, years)
-    out.executemany("INSERT INTO character_volume VALUES (?,?,?,?)", char_rows)
-    out.executemany("INSERT INTO person_volume VALUES (?,?,?,?,?)", person_rows)
+    g.flush()
+    g.write(out)
 
     # Prefer cv_person's spelling of names when it has one.
     try:
         for pid, name in cv.db.execute("SELECT id, name FROM cv_person"):
-            if pid in names["person"] and name:
-                names["person"][pid] = name
+            if pid in g.names["person"] and name:
+                g.names["person"][pid] = name
     except sqlite3.OperationalError:
         pass
     for kind in KINDS:
-        out.executemany(f"INSERT INTO {kind} VALUES (?,?,?,?)",
-                        [(i, n, vol_counts[kind][i], totals[kind][i]) for i, n in names[kind].items()])
-    out.execute("CREATE INDEX character_volume_id ON character_volume(character_id)")
-    out.execute("CREATE INDEX person_volume_id ON person_volume(person_id)")
+        out.execute(f"CREATE INDEX {kind}_volume_id ON {kind}_volume({kind}_id)")
+        out.execute(f"""INSERT INTO {kind} SELECT {kind}_id, NULL, COUNT(*), SUM(issues)
+                        FROM {kind}_volume GROUP BY {kind}_id""")
+        out.executemany(f"UPDATE {kind} SET name = ? WHERE id = ?",
+                        [(n, i) for i, n in g.names[kind].items()])
     out.executemany("INSERT INTO meta VALUES (?,?)", [
         ("schema", str(CREDITS_SCHEMA)), *cv.source_stamp(),
         ("built_at", str(time.time()))])
@@ -197,7 +230,7 @@ def build_credits(cv: LocalCV, progress: Callable[[int, int], None] | None = Non
     tmp.rename(path)
     if progress:
         progress(total, total)
-    return len(names["character"]), len(names["person"])
+    return len(g.names["character"]), len(g.names["person"])
 
 
 @dataclass
@@ -208,11 +241,11 @@ class Credit:
     issues: int
 
     def url(self, kind: str) -> str:
-        return f"https://comicvine.gamespot.com/{kind}/{'4005' if kind == 'character' else '4040'}-{self.id}/"
+        return f"https://comicvine.gamespot.com/{kind}/{URL_PREFIX[kind]}-{self.id}/"
 
 
 def search(cv: LocalCV, kind: str, query: str, limit: int = 50) -> list[Credit]:
-    """Characters or people whose name contains every word of the query, busiest first.
+    """Characters, teams or people whose name contains every word of the query, busiest first.
 
     A number finds that ComicVine ID ("4005-1443" or "1443").
     """
@@ -237,17 +270,19 @@ def search(cv: LocalCV, kind: str, query: str, limit: int = 50) -> list[Credit]:
 @dataclass
 class CreditVolume:
     volume: ReviewVolume
-    issues: int          # issues of this volume the character appears in / the person worked on
+    issues: int          # issues of this volume the character or team appears in / the person worked on
     roles: str           # people only: "writer, cover"
     years: dict[int, int]  # cover year of those issues: how many
 
 
 def volumes_for(cv: LocalCV, kind: str, credit_id: int) -> list[CreditVolume]:
-    """Every volume with this character or person, with its type."""
+    """Every volume with this character, team or person, with its type."""
     assert kind in KINDS
     table, col = f"{kind}_volume", f"{kind}_id"
     roles_col = "roles" if kind == "person" else "''"
     with closing(sqlite3.connect(credits_path(cv))) as db:
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE name = ?", (table,)).fetchone():
+            return []  # an index built before teams were kept
         has_years = any(r[1] == "years" for r in db.execute(f"PRAGMA table_info({table})"))
         years_col = "years" if has_years else "''"  # an index built before years were kept
         rows = db.execute(f"SELECT volume_id, issues, {roles_col}, {years_col} FROM {table} WHERE {col} = ?",
@@ -298,14 +333,14 @@ class Appearance:
 
 def appearances(cv: LocalCV, kind: str, credit_id: int, volumes: list[ReviewVolume],
                 roles: set[str] | None = None, order: str = "cover") -> list[Appearance]:
-    """Every issue of these volumes this character appears in, or this person is credited
+    """Every issue of these volumes this character or team appears in, or this person is credited
     on (in one of `roles`, the ROLE_GROUPS, when given), earliest first by `order`.
 
     Reads the issues' credits from localcv.db, volume by volume, so it only touches the
     volumes you pass (the ones the tab shows)."""
     assert kind in KINDS
     cols = {r[1] for r in cv.db.execute("PRAGMA table_info(cv_issue)")}
-    credit_col = "character_credits" if kind == "character" else "person_credits"
+    credit_col = APPEAR_COLUMNS.get(kind, "person_credits")
     if credit_col not in cols:
         return []
     store_col = "store_date" if "store_date" in cols else "NULL"
@@ -345,55 +380,32 @@ def refresh_credits_volumes(cv: LocalCV, volume_ids) -> None:
     """Bring these volumes' credits in cblstudio-credits.db up to date with localcv.db (after
     issues were added to it here), and record that it matches localcv.db again. Only for a
     credits index that matched localcv.db before the change."""
-    cols = {r[1] for r in cv.db.execute("PRAGMA table_info(cv_issue)")}
-    char_col = "character_credits" if "character_credits" in cols else "NULL"
-    person_col = "person_credits" if "person_credits" in cols else "NULL"
+    cols = _credit_columns(cv)
     with closing(sqlite3.connect(credits_path(cv))) as out, out:
-        touched: dict[str, set[int]] = {"character": set(), "person": set()}
-        names: dict[str, dict[int, str]] = {"character": {}, "person": {}}
+        out.executescript(_tables_sql())
+        touched: dict[str, set[int]] = {k: set() for k in KINDS}
+        g = _Gather()
         for vid in dict.fromkeys(volume_ids):
-            for kind, col in (("character", "character_id"), ("person", "person_id")):
+            for kind in KINDS:
                 touched[kind].update(r[0] for r in out.execute(
-                    f"SELECT {col} FROM {kind}_volume WHERE volume_id = ?", (vid,)))
+                    f"SELECT {kind}_id FROM {kind}_volume WHERE volume_id = ?", (vid,)))
                 out.execute(f"DELETE FROM {kind}_volume WHERE volume_id = ?", (vid,))
-            chars: Counter = Counter()
-            people: Counter = Counter()
-            roles: dict[int, set[str]] = defaultdict(set)
-            years: dict[tuple, Counter] = defaultdict(Counter)
-            for cover, ctext, ptext in cv.db.execute(
-                    f"SELECT cover_date, {char_col}, {person_col} FROM cv_issue WHERE volume_id = ?", (vid,)):
-                year = _year(cover)
-                for c in _credits(ctext):
-                    cid = c.get("id")
-                    if isinstance(cid, int):
-                        chars[cid] += 1
-                        if year:
-                            years[("c", cid)][year] += 1
-                        names["character"].setdefault(cid, c.get("name") or "")
-                seen = set()
-                for p in _credits(ptext):
-                    pid = p.get("id")
-                    if isinstance(pid, int):
-                        if pid not in seen:
-                            people[pid] += 1
-                            seen.add(pid)
-                            if year:
-                                years[("p", pid)][year] += 1
-                        roles[pid].update(_roles(p.get("role")))
-                        names["person"].setdefault(pid, p.get("name") or "")
-            out.executemany("INSERT INTO character_volume VALUES (?,?,?,?)",
-                            [(cid, vid, n, _years_text(years.get(("c", cid)))) for cid, n in chars.items()])
-            out.executemany("INSERT INTO person_volume VALUES (?,?,?,?,?)",
-                            [(pid, vid, n, ", ".join(sorted(roles[pid])), _years_text(years.get(("p", pid))))
-                             for pid, n in people.items()])
-            touched["character"].update(chars)
-            touched["person"].update(people)
-        for kind, col in (("character", "character_id"), ("person", "person_id")):
+            g.start(vid)
+            for cover, ctext, ttext, ptext in cv.db.execute(
+                    f"SELECT cover_date, {cols['character']}, {cols['team']}, {cols['person']} "
+                    "FROM cv_issue WHERE volume_id = ?", (vid,)):
+                g.issue(cover, {"character": ctext, "team": ttext, "person": ptext})
+            for kind in KINDS:
+                touched[kind].update(g.counts[kind])
+            g.flush()
+        g.write(out)
+        for kind in KINDS:
             for i in touched[kind]:
                 vols, issues = out.execute(
-                    f"SELECT COUNT(*), COALESCE(SUM(issues), 0) FROM {kind}_volume WHERE {col} = ?", (i,)).fetchone()
+                    f"SELECT COUNT(*), COALESCE(SUM(issues), 0) FROM {kind}_volume WHERE {kind}_id = ?",
+                    (i,)).fetchone()
                 row = out.execute(f"SELECT name FROM {kind} WHERE id = ?", (i,)).fetchone()
-                name = (row[0] if row and row[0] else names[kind].get(i, ""))
+                name = (row[0] if row and row[0] else g.names[kind].get(i, ""))
                 if vols:
                     out.execute(f"INSERT OR REPLACE INTO {kind} VALUES (?,?,?,?)", (i, name, vols, issues))
                 else:

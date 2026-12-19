@@ -71,12 +71,14 @@ def index_banner(settings: Settings) -> None:
         parts = []
         if search_stale:
             parts.append("matching may miss series added since")
-        if credits != "ok":
-            parts.append("the People and Characters tabs won't include new credits")
+        if credits in ("stale", "missing"):
+            parts.append("the People, Characters and Teams tabs won't include new credits")
         added = (f"{missing} issue(s) you added in Data management aren't in localcv.db; rebuilding puts "
                  "them back first. ") if missing else ""
+        old = ("The credits index was built by an older version: rebuild it for the Teams tab. "
+               if credits == "old" else "")
         label.text = (("localcv.db has changed since the indexes were built, so " + " and ".join(parts) + ". "
-                       if parts else "") + added
+                       if parts else "") + old + added
                       + "Rebuilding takes a couple of minutes; avoid matching while it runs.")
         banner.visible = True
 

@@ -29,7 +29,7 @@ Mylar:
 | ![The review window with candidate volumes](docs/screenshots/review-window.png) | ![Year in Review: volumes per year compared with Mylar](docs/screenshots/year-in-review.png) |
 | **Review:** the rows around it, other volumes to pick, a different issue number, or the issues a TPB collects | **Year in Review:** every volume from the years and publishers you pick, against your Mylar |
 | ![Week in Review: one week's releases and their Mylar status](docs/screenshots/week-in-review.png) | ![People: a creator's issues by year](docs/screenshots/people.png) |
-| **Week in Review:** one week's releases by store date, with what you have and what you don't | **People and Characters:** a creator's or character's issues by year, exportable as a CBL |
+| **Week in Review:** one week's releases by store date, with what you have and what you don't | **People, Characters and Teams:** a creator's, character's or team's issues by year, exportable as a CBL |
 | ![Saved lists: progress, exports and pull requests](docs/screenshots/saved-lists.png) | |
 | **Saved lists:** every list's progress, export and pull request, to pick up again | |
 
@@ -169,8 +169,8 @@ uv run cblstudio gui
 ```
 
 **After you copy in a newer localcv.db**, a banner at the top of the app says the
-indexes no longer match it (matching would miss new series, and People and
-Characters new credits). **Rebuild indexes** rebuilds both, the same as
+indexes no longer match it (matching would miss new series, and People,
+Characters and Teams new credits). **Rebuild indexes** rebuilds both, the same as
 `uv run cblstudio index`, in a couple of minutes. Any change to localcv.db's size or
 modified time counts, so a copy that kept an older date is noticed too.
 
@@ -282,8 +282,8 @@ by side. From the command line: `uv run cblstudio compare first.cbl second.cbl -
 whose volumes matching never suggests (mostly foreign reprints). Take one off with
 its ✕, or add more by picking from localcv.db's publishers or typing a name. Changes
 are saved in `[matching] publisher_blacklist` in cblstudio.toml (its comments and
-the rest of the file are kept) and used straight away, by matching and by the People
-and Characters tabs.
+the rest of the file are kept) and used straight away, by matching and by the People,
+Characters and Teams tabs.
 
 **Merging lists.** When a page gives several lists (parts, sections), tick the ones
 you want as one CBL and click **Merge ticked lists…** under them, then name the
@@ -466,7 +466,9 @@ for the publishers you pick (Marvel and DC by default), straight from `localcv.d
 Each volume gets a type with the rules of `yearInReviewTypeMaker.py`: Print,
 One-Shot, Digital, GN, TPB, HC, Reprint, or None. Reprint covers anything that
 reprints or collects (in the volume's or first issue's description) and names with
-Omnibus, Epic Collection, Facsimile or Collection. The Types box leaves out TPB, HC
+Omnibus, Epic Collection, Facsimile or Collection. A volume with "Infinity Comic" in
+its name (Marvel's vertical-scrolling digital comics) is **Infinity**, a type of its
+own, so you can show or hide those apart from other digital series. The Types box leaves out TPB, HC
 and Reprint at first, as the old `booktypes` setting did. localcv.db has no
 ComicVine decks, which the old script also read; for Marvel and DC that changes
 the type of 40 volumes out of 23,803.
@@ -503,12 +505,12 @@ Marvel's Wednesday releases land together. Issues without a store date (most bef
   volumes to Mylar or mark its Skipped issues Wanted (Mylar searches for those straight
   away).
 
-## People and Characters
+## People, Characters and Teams
 
-The **People** and **Characters** tabs list every volume a
-creator worked on or a character appears in, with the same chart, filters, types
-and Mylar buttons as Year in Review. Type a name (or a ComicVine ID such as
-`4005-1443`) and press Enter, then pick from the matches. People have a Roles
+The **People**, **Characters** and **Teams** tabs list every volume a
+creator worked on, or a character or team appears in, with the same chart, filters,
+types and Mylar buttons as Year in Review. Type a name (or a ComicVine ID such as
+`4005-1443` for a character, `4060-1621` for a team) and press Enter, then pick from the matches. People have a Roles
 filter (Writer, Artist, Cover, ...), and blacklisted publishers (the Publisher
 blacklist button on the Reading lists tab) are hidden unless you untick the box.
 
@@ -520,7 +522,8 @@ volume started.
 
 These tabs use `cblstudio-credits.db`, built from every issue's credits in
 localcv.db. `uv run cblstudio index` builds it (skip with `--no-credits`), or the
-tab offers a button; it takes about a minute.
+tab offers a button; it takes about a minute. An index built before the Teams tab
+existed has no teams: the app asks you to rebuild it once.
 
 **Publishers.** After you pick someone, the Publishers box lists every publisher of
 their volumes, busiest first, all ticked; untick one to hide its volumes (All and
@@ -528,7 +531,7 @@ None tick or untick them all). **Add to blacklist…** puts publishers from that
 on the publisher blacklist (none are picked until you choose them), for matching too.
 
 **Export CBL…** (next to the name, once you've picked someone) writes every issue
-they appear in (characters) or are credited on (people) as a reading list, from
+they appear in (characters and teams) or are credited on (people) as a reading list, from
 the volumes the table shows: Types, Roles and the blacklist apply. Pick the order:
 cover date, or store date (the in-store date, else the cover date, as for most
 issues before 2000). The file goes to the output folder and is downloaded by the
@@ -613,7 +616,7 @@ rebuild instead, and so does `cblstudio index`.
 
 Then:
 
-- **Year in Review, People and Characters** get a **Releases** column (how many of
+- **Year in Review, People, Characters and Teams** get a **Releases** column (how many of
   each volume's issues were in a weekly pack) and a **Releases only** switch.
 - **Week in Review** gets a **Release** column and a **Releases only** switch, and
   says how many of the pack's titles didn't match an issue (hover for the list).
@@ -666,12 +669,12 @@ src/cblstudio/
     export.py      .cbl and .xlsx output
     benchmark.py   accuracy test against verified lists
     yearreview.py  Year in Review: volumes per year, types, Mylar comparison
-    credits.py     the People and Characters tabs: credits index and lookups
+    credits.py     the People, Characters and Teams tabs: credits index and lookups
     weekreview.py  Week in Review: a week's issues by store date, with their volume's type
     mylar.py       Mylar API client: series, issue statuses, add series, mark wanted
     auth.py        the optional password: session key, login token, slowing down guesses
   gui/app.py       NiceGUI screen: import, match, review, export, share
-  gui/yearreview.py  the Year in Review, People and Characters tabs
+  gui/yearreview.py  the Year in Review, People, Characters and Teams tabs
   gui/weekreview.py  the Week in Review tab
   gui/reviewtable.py chart, table and Mylar buttons they share
   gui/savedview.py the Saved lists tab

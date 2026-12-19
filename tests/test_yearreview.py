@@ -25,6 +25,10 @@ from cblstudio.core.yearreview import ReviewVolume, classify, load_volumes, summ
         ("Daredevil Epic Collection", None, 1, 2024, None, None, "Reprint"),
         ("X-Men No. 131 Facsimile Edition", "A new printing.", 1, 2025, None, None, "Reprint"),
         ("X", "The event continues.", 5, 2025, None, "Collects issues #1-5.", "Reprint"),
+        ("Wolverine Infinity Comic", "A digital series from Marvel's Infinity Comics line.", 6, 2024, None, None,
+         "Infinity"),
+        ("Marvel's Voices Infinity Comic", None, 1, 2022, None, None, "Infinity"),  # not One-Shot
+        ("Infinity Gauntlet", "The cosmic event.", 6, 1991, None, None, "Print"),  # just "Infinity"
     ],
 )
 def test_classify(name, description, issues, start, first_issue, first_desc, want):
