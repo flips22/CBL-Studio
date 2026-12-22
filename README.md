@@ -581,7 +581,8 @@ is followed.
 - **The packs** are dated Wednesdays: the page for each Wednesday is guessed, a day
   either side is tried, and the newest ones come from the site's Marvel Week listing
   with their exact dates. When none of those exist, the site's search finds packs with
-  a typo in the address or an odd date. A week with no pack at all is noted and tried
+  a typo in the address or an odd date. (One pack has the wrong year in both its address
+  and its title, April 22, 2026, posted as 2025-04-22; the app knows its address.) A week with no pack at all is noted and tried
   again on the next update.
 - **The older posts** have addresses that vary (`2015-01-07-dc-week-free-download`,
   `2018-08-01-indie-week-2`), so they're found from each publisher's listing

@@ -44,6 +44,11 @@ SITE = "https://getcomics.org"
 FIRST_WEEK = date(2015, 1, 7)  # the first DC Week post
 PACKS_FROM = date(2020, 4, 1)  # weekly packs from here; one post per publisher before
 OLD_TAGS = {"marvel-week": "Marvel", "dc-week": "DC", "image-week": "Image", "indie-week": "Indie"}
+# Packs whose address and title both have the wrong date, so neither the address nor the
+# site's search finds them: the week they are really for -> their address.
+MISDATED_PACKS = {
+    date(2026, 4, 22): f"{SITE}/other-comics/2025-04-22-weekly-pack/",  # posted 2026-04-22
+}
 PAUSE = 2.0  # seconds between pages, to go easy on the site
 USER_AGENT = "Mozilla/5.0 (compatible; CBLStudio/0.1; reading list builder)"
 GROUPS = {"DC COMICS": "DC", "MARVEL COMICS": "Marvel", "IMAGE COMICS": "Image", "INDIE COMICS": "Indie"}
@@ -825,6 +830,8 @@ def update(path: Path, cv, today: date | None = None, since: date = FIRST_WEEK,
             near = sorted((d for d in known if abs((d - week).days) <= 3), key=lambda d: abs((d - week).days))
             tries = [(d, known[d]) for d in near] or [
                 (d, pack_url(d)) for d in (week, week - timedelta(days=1), week + timedelta(days=1))]
+            if week in MISDATED_PACKS:
+                tries.insert(0, (week, MISDATED_PACKS[week]))
             page, found_url, found_day = None, None, None
             try:
                 for d, url in tries:

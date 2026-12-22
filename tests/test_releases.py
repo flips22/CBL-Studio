@@ -168,6 +168,21 @@ def test_update_reads_weeks_and_matches(settings, tmp_path):
     assert rel.has_releases(settings.resolved_releases_path)
 
 
+def test_a_pack_with_the_wrong_year_in_its_address(settings):
+    """The April 22, 2026 pack is at 2025-04-22; the 2025 week keeps its own page."""
+    misdated = "https://getcomics.org/other-comics/2025-04-22-weekly-pack/"
+    pages = {misdated: PAGE, rel.pack_url(date(2025, 4, 23)): PAGE}
+    path = settings.resolved_releases_path
+    cv = LocalCV(settings.localcv_path)
+    for today in (date(2025, 4, 23), date(2026, 4, 22)):
+        res = rel.update(path, cv, today=today, since=today, fetch=pages.get, pause=0)
+        assert res.read == [today.isoformat()]
+    with closing(sqlite3.connect(path)) as con:
+        assert con.execute("SELECT week, pack_date, url FROM week ORDER BY week").fetchall() == [
+            ("2025-04-23", "2025-04-23", rel.pack_url(date(2025, 4, 23))),
+            ("2026-04-22", "2026-04-22", misdated)]
+
+
 def test_weeks_read_are_not_read_again_unless_recent(settings):
     path = settings.resolved_releases_path
     with closing(rel.connect(path)) as con:
