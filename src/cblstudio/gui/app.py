@@ -1441,6 +1441,7 @@ def run(settings: Settings, native: bool = False, host: str = "127.0.0.1", port:
                         return
                     for ln in lines:
                         ln.issue_year = row.entry.issue_year
+                        ln.series_mark = row.entry.series_mark
                     number_btn.disable()
                     try:
                         sub = await background.io_bound(_match_lines, settings, lines, state.get("years"))

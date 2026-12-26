@@ -228,6 +228,14 @@ years. Followed pages, here and for CBRO events, are kept for 14 days in
 lists, takes seconds instead of downloading every page again (`page_cache_days` in
 `cblstudio.toml`; 0 turns it off). The address you type is always downloaded fresh,
 so new reading orders still show up.
+Comics Back Issues (comicsbackissues.com) pages are tables with a row per issue; each
+row's year or release date is used like CBRO's. "Amazing Spider-Man 2nd Series #1" is
+matched as Amazing Spider-Man, and the year picks the volume (#1 from 1999 is the 1999
+volume, #500 from 2003 the 1963 one, as on ComicVine), because ComicVine doesn't number
+its volumes. "Limited Series" after a name is dropped the same way. Some of its tables
+give no years (Green Lantern, Starman, Buffy, Ultimate Marvel) or leave many blank
+(Avengers, Iron Man, Thor), so expect more to review there. The longest pages have over
+5,000 issues and take about a minute to match.
 Text a page hides from view (screen-reader labels such as "Mark ... as read") is
 ignored. Redwing is an app, so save the reading
 order page from your browser (scroll to the end first so the whole list loads)
@@ -296,7 +304,7 @@ name" template: `[{publisher}] {years} Part {part} {title} ({site})`, e.g.
 `[Marvel] 2012-2015 Part 6.5 World of Avengers (MG)`. {publisher} is the most
 common publisher in the list, {years} your year range (or the list's own span),
 and {site} a short name for the source site (MG, LoCG, HTLC, CBRO, CMRO, CBH,
-CBT; add your own under `[sites]` in `cblstudio.toml`). Empty fields drop out
+CBT, CBI; add your own under `[sites]` in `cblstudio.toml`). Empty fields drop out
 with their brackets. Type over a name to change it; the round-arrow button puts
 the default back. On the command line, `--name` takes the same template.
 
@@ -703,7 +711,7 @@ score, capped at 100:
 | Learned match bonus (you or a verified list confirmed this volume) | 10 |
 | The issue numbers exist in the volume | 25 |
 | Start year matches (or fits the list's year range) | 15 |
-| Cover dates inside the year range (half credit within a year of it); when the list states each issue's year (CBRO), that year against the cover or store year instead | 15 |
+| Cover dates inside the year range (half credit within a year of it); when the list states each issue's year (CBRO, Comics Back Issues), that year against the cover or store year instead. A volume whose issues all came out over a year from the stated ones gets no learned points | 15 |
 | Preferred publisher | 5 |
 | *Second pass, for groups still in doubt:* | |
 | Same series name already matched this volume elsewhere in the list | 10 |

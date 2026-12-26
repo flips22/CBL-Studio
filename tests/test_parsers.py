@@ -436,3 +436,56 @@ def test_next_js_page_without_reading_order_data_falls_back():
     result = parse_html(html)
     assert result.site != "RO"
     assert [l.text for pl in result.lists for l in pl.lines if l.kind == "issue"] == ["Avengers (1963) #1"]
+
+
+def _cbi_page(head: list[str], rows: list[list[str]], title: str = "Spider-Man Timeline Reading Order") -> str:
+    def tr(tag, cells):
+        return "<tr>" + "".join(f"<{tag}>{c}</{tag}>" for c in cells) + "</tr>"
+    return (f"<html><head><title>{title}</title></head><body><article><h1 class='entry-title'>{title}</h1>"
+            "<ul><li>Start with Amazing Spider-Man #1</li></ul>"
+            "<table><tr><td>Amazing Spider-Man 1st series</td></tr></table>"
+            f"<table class='tablepress'><thead>{tr('th', head)}</thead><tbody>"
+            + "".join(tr("td", r) for r in rows) + "</tbody></table></article></body></html>")
+
+
+def _cbi_issue(text: str) -> str:  # as on the site, with its unclosed last span
+    return (f'<a href="http://shop/x">{text}</a> <span class=button><a href="http://shop/x">BUY</a></span> '
+            '<span class=redbutton>ES1</span> <span class=orangebutton>')
+
+
+def test_comics_back_issues_table():
+    html = _cbi_page(["Order", "Year", "Age", "Issue", "Creators"], [
+        ["442.01", "1999", "Modern", _cbi_issue("Amazing Spider-Man 2nd Series #1"), "Mackie, Byrne"],
+        ["1", "5/17/1905", "", _cbi_issue("Avengers 1st series #4"), ""],  # 1964, mangled by a spreadsheet
+        ["2", "8/27/2014", "", _cbi_issue("Uncanny Avengers #23"), ""],
+        ["3", "2018-06-20", "", _cbi_issue("Captain America #704"), ""],
+        ["4", "Sept. 1967", "", _cbi_issue("Avengers Annual #1"), ""],
+        ["5", "", "", _cbi_issue("Wolverine Limited Series #1"), ""],
+        ["6", "", "", "", ""],
+    ])
+    result = parse_html(html, url="http://www.comicsbackissues.com/some-page/")
+    assert (result.site, result.title, result.year_range) == ("CBI", "Spider-Man Timeline", (1964, 2018))
+    assert len(result.lists) == 1  # only the table's rows, not the text around it
+    assert [(l.series, l.series_mark, l.numbers, l.issue_year) for l in result.lists[0].lines] == [
+        ("Amazing Spider-Man", "2nd series", ["1"], 1999),
+        ("Avengers", "1st series", ["4"], 1964),
+        ("Uncanny Avengers", "", ["23"], 2014),
+        ("Captain America", "", ["704"], 2018),
+        ("Avengers Annual", "", ["1"], 1967),
+        ("Wolverine", "limited series", ["1"], None),
+    ]
+
+
+def test_comics_back_issues_other_columns():
+    url = "http://www.comicsbackissues.com/some-page/"
+    batman = _cbi_page(["Year", "Title", "#", "Buy"], [["1987", "Batman", "404", _cbi_issue("")]])
+    assert [(l.series, l.numbers, l.issue_year) for l in parse_html(batman, url=url).lists[0].lines] == [
+        ("Batman", ["404"], 1987)]
+    starman = _cbi_page(["Buy", "Creators"], [[_cbi_issue("Golden Age #1"), "James Robinson"]])
+    assert [(l.series, l.numbers, l.issue_year) for l in parse_html(starman, url=url).lists[0].lines] == [
+        ("Golden Age", ["1"], None)]
+
+
+def test_series_that_only_contain_the_word_keep_their_name():
+    result = parse_text("DC Special Series #21\nWeb of Spider-Man #1")
+    assert [l.series for l in result.lists[0].lines] == ["DC Special Series", "Web of Spider-Man"]

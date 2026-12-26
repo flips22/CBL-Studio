@@ -1,4 +1,4 @@
-from cblstudio.core.matcher import MISS, OK, REVIEW
+from cblstudio.core.matcher import MISS, OK, REVIEW, Matcher
 from cblstudio.core.parsers import parse_text
 
 from .conftest import MARVEL_GUIDES_TEXT, issue_id
@@ -415,6 +415,39 @@ def test_same_name_dated_years_apart_are_different_volumes(matcher):
     lm = matcher.match_list(pl)
     assert [r.group.chosen.volume.id for r in lm.rows] == [2045, 2045, 145912, 170000, 170000, 2045]
     assert len({id(r.group) for r in lm.rows}) == 3  # the 1961 #1 listed twice stays in its group
+
+
+def _dated(name, n, y, mark=""):
+    from cblstudio.core.models import ParsedLine
+    return ParsedLine(f"{name} {mark} #{n}", "issue", series=name, numbers=[n], issue_year=y, series_mark=mark)
+
+
+def test_stated_year_beats_a_remembered_pick(cv, learned):
+    # "Fantastic Four" was confirmed as the 1961 volume before; this list's #1 is from 2025.
+    from cblstudio.core.models import ParsedList
+    learned.add("Fantastic Four", None, 2045, "Fantastic Four", 1961, "user")
+    g = Matcher(cv, learned).match_list(ParsedList("x", lines=[_dated("Fantastic Four", "1", 2025)]),
+                                        year_range=(2025, 2025)).groups[0]
+    assert (g.chosen.volume.id, g.status) == (170000, OK)
+
+
+def test_one_volume_having_every_number_is_split_when_years_disagree(cv, learned):
+    # Amazing Spider-Man 2nd series #1 (1999) ... #500 (2003): one volume has all the numbers,
+    # but its #1 came out in another year.
+    from cblstudio.core.models import ParsedList
+    learned.add("Fantastic Four", None, 145912, "Fantastic Four", 2023, "user")
+    lines = [_dated("Fantastic Four", str(n), 2024, "7th series") for n in range(13, 25)]
+    lines += [_dated("Fantastic Four", "1", 2025, "7th series")]
+    lm = Matcher(cv, learned).match_list(ParsedList("x", lines=lines))
+    assert [r.group.chosen.volume.id for r in lm.rows] == [145912] * 12 + [170000]
+
+
+def test_marked_series_are_matched_apart(matcher):
+    from cblstudio.core.models import ParsedList
+    lm = matcher.match_list(ParsedList("x", lines=[
+        _dated("Fantastic Four", "29", 2025, "7th series"), _dated("Fantastic Four", "2", 2025, "8th series")]))
+    assert [r.group.chosen.volume.id for r in lm.rows] == [145912, 170000]
+    assert [r.group.series_mark for r in lm.rows] == ["7th series", "8th series"]
 
 
 def test_year_gap_uses_cover_or_store_year():

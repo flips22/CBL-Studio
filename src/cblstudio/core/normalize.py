@@ -41,6 +41,20 @@ def norm_name(name: str) -> str:
     return " ".join(w for w in s.split() if w not in STOP_WORDS)
 
 
+_SERIES_MARK_RE = re.compile(
+    r"[\s,]*\(?\b(\d{1,2}(?:st|nd|rd|th)\s+(?:(?:limited|mini)[\s-]*)?series|(?:limited|mini)[\s-]*series)\b\)?", re.I)
+
+
+def strip_series_mark(name: str) -> tuple[str, str]:
+    """Remove a "2nd Series" or "Limited Series" marker (Comics Back Issues), which
+    ComicVine doesn't have in its names. Returns (name, "2nd series")."""
+    m = _SERIES_MARK_RE.search(name)
+    if not m or not name[: m.start()].strip():
+        return name.strip(), ""
+    mark = " ".join(m.group(1).lower().replace("-", " ").split())
+    return (name[: m.start()] + name[m.end():]).strip(" ,-"), mark
+
+
 def strip_volume(name: str) -> tuple[str, int | None]:
     """Remove a "Vol. 2" / "Volume 2" / "v2" marker. Returns (name, volume number)."""
     m = _VOLUME_RE.search(name)

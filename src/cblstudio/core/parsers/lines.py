@@ -10,7 +10,7 @@ from __future__ import annotations
 import re
 
 from ..models import ImportResult, ParsedLine, ParsedList
-from ..normalize import clean_text, expand_issue_spec, strip_volume, title_case
+from ..normalize import clean_text, expand_issue_spec, strip_series_mark, strip_volume, title_case
 
 PART_RE = re.compile(r"^part\s+(\d+(?:\.\d+)*)\s*[:.\-]\s*(.+)$", re.I)
 _BULLET_RE = re.compile(r"^(?:[-*•·▪►]+|\d+[.)])\s+")
@@ -86,11 +86,12 @@ def classify(raw: str, hint: str = "text") -> ParsedLine:
         year = int(last.group(1))
         title = (title[: last.start()] + title[last.end():]).strip()
     title, _vol = strip_volume(title)
+    title, series_mark = strip_series_mark(title)
 
     numbers = expand_issue_spec(spec)
     if not numbers:
         return ParsedLine(raw, "skipped", "could not read issue numbers")
-    return ParsedLine(raw, "issue", series=title, year=year, numbers=numbers)
+    return ParsedLine(raw, "issue", series=title, year=year, numbers=numbers, series_mark=series_mark)
 
 
 def group_lines(items: list[tuple], default_title: str, title: str = "",

@@ -84,6 +84,7 @@ class GroupMatch:
     # Each issue's own year, when the site states it ("(2024)" on Comic Book Reading Orders).
     issue_years: dict[str, int] = field(default_factory=dict)
     auto_split: bool = False  # made by splitting a run across renamed volumes; needs review
+    series_mark: str = ""  # "2nd series", when the list says so
     pinned: int | None = None  # the volume a CBL file already gave these rows
     pinned_complete: bool = False  # ... and it has every one of their issues (by id or number)
 
@@ -253,7 +254,8 @@ class ListMatch:
         others = [c for c in group.candidates if c is not cand and c.volume.id != cand.volume.id]
         if rest:
             target = GroupMatch(group.series, group.year, _unique_numbers(self.rows, covered),
-                                candidates=[cand] + others, status=OK, chosen=cand, member_idxs=covered)
+                                candidates=[cand] + others, status=OK, chosen=cand, member_idxs=covered,
+                                series_mark=group.series_mark)
             group.member_idxs = rest
             group.numbers = _unique_numbers(self.rows, rest)
             if group.chosen is cand or (group.chosen and group.chosen.volume.id == cand.volume.id):
@@ -276,7 +278,7 @@ class ListMatch:
 
 
 def _same_series(a: GroupMatch, b: GroupMatch) -> bool:
-    return norm_name(a.series) == norm_name(b.series) and a.year == b.year
+    return norm_name(a.series) == norm_name(b.series) and a.year == b.year and a.series_mark == b.series_mark
 
 
 def apply_to_series(lm: ListMatch, group: GroupMatch, cand: Candidate) -> tuple[GroupMatch | None, int]:
@@ -347,6 +349,12 @@ def _split_by_stated_year(entries: list[IssueRef], idxs: list[int]) -> list[list
     return [part["idxs"] for part in parts]
 
 
+def _stated_gaps(g: GroupMatch, issues: dict[str, CVIssue]) -> list[int]:
+    """How many years each issue is from the year the list gives it, where both are known."""
+    gaps = [issues[n].year_gap(y) for n, y in g.issue_years.items() if n in issues]
+    return [gap for gap in gaps if gap is not None]
+
+
 class Matcher:
     def __init__(self, cv: LocalCV, learned: LearnedDB | None = None, settings: MatchSettings | None = None):
         self.cv = cv
@@ -358,9 +366,9 @@ class Matcher:
     def match_list(self, plist: ParsedList, year_range: tuple[int, int] | None = None,
                    exclude_source: str | None = None) -> ListMatch:
         entries = plist.entries
-        members: dict[tuple[str, int | None], list[int]] = {}
+        members: dict[tuple, list[int]] = {}
         for idx, e in enumerate(entries):
-            members.setdefault((norm_name(e.series), e.year, e.volume_id), []).append(idx)
+            members.setdefault((norm_name(e.series), e.year, e.volume_id, e.series_mark), []).append(idx)
 
         groups: list[GroupMatch] = []
         entry_group: dict[int, GroupMatch] = {}
@@ -370,7 +378,11 @@ class Matcher:
             by_line: dict[str, list[int]] = {}
             for i in idxs:
                 by_line.setdefault(entries[i].line, []).append(i)
-            if merged.status != OK and len(by_line) > 1 and not merged.pinned:
+            # A volume can win on the name and numbers of most lines while the years the list
+            # states for the others say they belong elsewhere: Amazing Spider-Man (1963) has
+            # every number, but not a #1 from 1999.
+            doubtful = merged.status != OK or any(gap > 1 for gap in _stated_gaps(merged, merged.chosen.issues))
+            if doubtful and len(by_line) > 1 and not merged.pinned:
                 # One name can cover two volumes in one list (Fantastic Four #29 and the
                 # 2025 relaunch's #1-3). Score each source line on its own and keep the
                 # split only if the lines really prefer different volumes.
@@ -423,6 +435,9 @@ class Matcher:
         for g in groups:
             if g.status != OK or not g.chosen or (g.year and g.chosen.volume.start_year == g.year):
                 continue
+            stated = _stated_gaps(g, g.chosen.issues)
+            if stated and max(stated) <= 1:
+                continue  # the list itself says these came out then
             others = {i: m for i, m in anchors.items() if i not in g.member_idxs}
             far = checked = 0
             for i in g.member_idxs:
@@ -442,7 +457,7 @@ class Matcher:
                 continue
             windows = {i: _window(i, anchors) for i in g.member_idxs}
             for c in g.candidates:
-                if (norm_name(g.series), c.volume.id) in used:
+                if (norm_name(g.series), c.volume.id) in used and not (g.issue_years and c.dates_off):
                     c.score += WEIGHTS["continuity"]
                     c.reasons.append("used elsewhere in this list")
                 checked = inside = 0
@@ -528,7 +543,8 @@ class Matcher:
             if entries[i].number not in numbers:
                 numbers.append(entries[i].number)
         g = GroupMatch(first.series, first.year, numbers, member_idxs=list(idxs),
-                       issue_years={entries[i].number: entries[i].issue_year for i in idxs if entries[i].issue_year})
+                       issue_years={entries[i].number: entries[i].issue_year for i in idxs if entries[i].issue_year},
+                       series_mark=first.series_mark)
         g.candidates = self._candidates(g, year_range, exclude_source)
         pinned = {entries[i].volume_id for i in idxs}
         if len(pinned) == 1 and (vid := pinned.pop()):
@@ -590,7 +606,12 @@ class Matcher:
         score = 0.0
         sim, alias = name_similarity(norm_name(g.series), vol)
 
-        if learned_hits:
+        stated = _stated_gaps(g, imap)
+        # Every issue here came out in another year than the list says: another volume of the
+        # name, so having confirmed it before for the bare name doesn't count.
+        contradicted = bool(stated) and all(gap > 1 for gap in stated)
+
+        if learned_hits and not contradicted:
             # Full name credit plus a bonus: a match you (or a verified list) confirmed
             # should beat an unconfirmed volume with the same name.
             score += W["name"] + W["learned"]
@@ -627,8 +648,6 @@ class Matcher:
         # The list states each issue's year (Comic Book Reading Orders' "(2019)"): its cover
         # or its release year. Compare issue by issue: the same year is full credit, a year
         # either side (a December release with a January cover) half.
-        gaps = [imap[n].year_gap(y) for n, y in g.issue_years.items() if n in imap]
-        stated = [gap for gap in gaps if gap is not None]
         if stated:
             exact = sum(gap == 0 for gap in stated)
             near = sum(gap == 1 for gap in stated)
@@ -669,7 +688,7 @@ class Matcher:
 
         dates_off = False
         if stated:
-            dates_off = all(gap > 1 for gap in stated)
+            dates_off = contradicted
         elif year_range and found:
             lo, hi = year_range
             dated = [i.cover_year for i in found if i.cover_year]
@@ -799,7 +818,8 @@ class Matcher:
         """A sub-group for some of `g`'s issue numbers, with its candidates rescored."""
         idxs = [i for i in g.member_idxs if entries[i].number in nums]
         piece = GroupMatch(g.series, g.year, list(nums), member_idxs=idxs, auto_split=auto,
-                           issue_years={n: y for n, y in g.issue_years.items() if n in nums})
+                           issue_years={n: y for n, y in g.issue_years.items() if n in nums},
+                           series_mark=g.series_mark)
         seen: set[int] = set()
         cands = []
         for c in list(extra) + g.candidates:

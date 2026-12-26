@@ -28,6 +28,7 @@ SITE_ABBREVIATIONS = {
     "comicbookherald.com": "CBH",
     "howtolovecomics.com": "HTLC",
     "comicbooktreasury.com": "CBT",
+    "comicsbackissues.com": "CBI",
     "marvel.com": "Marvel.com",
     "dc.com": "DC.com",
 }

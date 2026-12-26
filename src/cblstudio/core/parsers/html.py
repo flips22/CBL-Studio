@@ -21,6 +21,8 @@ Layouts handled:
     #570-588") give the series' start year when the issue's name and number are in it.
     A timeline page (readingorders.com/timeline/...) has no issues, only its reading
     orders in order: each becomes a list holding a link to its page, to be followed.
+  - Comics Back Issues (comicsbackissues.com): sortable tables (TablePress) with a row
+    per issue ("Amazing Spider-Man 2nd Series #1") and usually its year or release date.
 Anything else falls back to reading headings, list items and paragraphs in order.
 Text hidden from view (screen-reader labels, checkbox labels) is ignored everywhere.
 """
@@ -29,7 +31,7 @@ from __future__ import annotations
 
 import json
 import re
-from datetime import date
+from datetime import date, timedelta
 
 from urllib.parse import urljoin, urlsplit
 
@@ -465,6 +467,68 @@ def parse_readingorders_timeline(html: str, url: str = "") -> ImportResult | Non
     return ImportResult(title=title, lists=lists, source=url or "html", site="RO")
 
 
+_TABLE_YEAR_COLUMNS = ("year", "date", "released")
+_TABLE_ISSUE_COLUMNS = ("issue", "buy", "title")  # some of its tables head the issues "BUY"
+
+
+def _table_year(text: str) -> int | None:
+    """The year in "1999", "2018-06-20", "Sept. 1967" or "8/27/2014".
+
+    "5/17/1905" is a year too: a spreadsheet took the bare number 1964 for a date, and
+    1964 days into its calendar is May 17, 1905."""
+    if m := re.fullmatch(r"(\d{1,2})/(\d{1,2})/(19\d\d|20\d\d)", text):
+        month, day, year = map(int, m.groups())
+        if year == 1905:
+            try:
+                return (date(year, month, day) - date(1899, 12, 30)) // timedelta(days=1)
+            except ValueError:
+                return None
+        return year
+    m = re.search(r"\b(19\d\d|20\d\d)\b", text)
+    return int(m.group(1)) if m else None
+
+
+def parse_comicsbackissues(html: str, url: str = "") -> ImportResult | None:
+    """Comics Back Issues page, or None if it has no table of issues."""
+    soup = BeautifulSoup(html, "html.parser")
+    items: list[tuple] = []
+    years: list[int] = []
+    for table in soup.select("table.tablepress"):
+        rows = table.find_all("tr")
+        head = [" ".join(c.get_text(" ").split()).lower() for c in rows[0].find_all(["th", "td"])] if rows else []
+        issue_col = next((head.index(c) for c in _TABLE_ISSUE_COLUMNS if c in head), None)
+        number_col = head.index("#") if "#" in head else None  # Batman: the number has its own column
+        year_col = next((head.index(c) for c in _TABLE_YEAR_COLUMNS if c in head), None)
+        if number_col is not None and "title" in head:
+            issue_col = head.index("title")
+        if issue_col is None:
+            continue
+        for row in rows[1:]:
+            cells = row.find_all("td")
+            if len(cells) <= max(issue_col, number_col or 0, year_col or 0):
+                continue
+            cell = cells[issue_col]
+            for button in cell.find_all("span"):  # "BUY", "ES1": links to shops and collections
+                button.extract()
+            text = " ".join(cell.get_text(" ").split())
+            if number_col is not None and (number := " ".join(cells[number_col].get_text(" ").split())):
+                text = f"{text} #{number.lstrip('#')}"
+            if not text:
+                continue
+            year = _table_year(" ".join(cells[year_col].get_text(" ").split())) if year_col is not None else None
+            if year:
+                years.append(year)
+            items.append(("issue", text, year))
+    if not items:
+        return None
+    h1 = soup.select_one("h1.entry-title")
+    title = clean_page_title(" ".join(h1.get_text(" ").split()) if h1 else _page_title(html))
+    result = group_lines(items, default_title=title, title=title, source=url or "html")
+    result.year_range = (min(years), max(years)) if years else None
+    result.site = "CBI"
+    return result
+
+
 def _page_title(html: str) -> str:
     m = re.search(r"<title[^>]*>(.*?)</title>", html, re.S | re.I)
     return BeautifulSoup(m.group(1), "html.parser").get_text(strip=True) if m else ""
@@ -486,6 +550,9 @@ def parse_html(html: str, url: str = "") -> ImportResult:
     if "infinite-scroll-component" in html:
         if redwing := parse_redwing(html, url):
             return redwing
+    if "comicsbackissues.com" in (url or html) and "tablepress" in html:
+        if cbi := parse_comicsbackissues(html, url):
+            return cbi
     raw_title, items = html_to_items(html)
     title = clean_page_title(raw_title)
     return group_lines(items, default_title=title, title=title, source=url or "html", any_heading_splits=True)
