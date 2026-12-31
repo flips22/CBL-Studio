@@ -55,6 +55,7 @@ def test_expand_events_puts_their_issues_where_the_card_is():
         return GAUNTLET
 
     events, added, problems = expand_events(res, fake_fetch)
+    assert [l.series_mark for l in res.lists[0].lines if l.series == "Silver Surfer"] == ["Vol. 3"]
     assert (events, added, problems) == (1, 2, [])
     assert fetched == ["https://comicbookreadingorders.com/marvel/events/infinity-gauntlet-reading-order/"]
     issues = [(l.text, l.issue_year, l.note) for l in res.lists[0].lines if l.kind == "issue"]

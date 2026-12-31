@@ -21,7 +21,7 @@ class ParsedLine:
     note: str = ""  # e.g. "replaces Avengers: The Korvac Saga TPB (1991) #1"
     volume_id: int | None = None  # ComicVine ids the source already gives (a CBL file's Database element)
     issue_id: int | None = None
-    # "2nd series" after the name: which of the volumes sharing that name. It keeps them apart;
+    # "Vol. 2" or "2nd series" after the name: which of the volumes sharing that name. It keeps them apart;
     # the issue's year is what picks the volume, as ComicVine doesn't number volumes.
     series_mark: str = ""
     link: str = ""  # kind "event": the event's own reading-order page (Comic Book Reading Orders)
@@ -39,7 +39,12 @@ class IssueRef:
     note: str = ""  # shown next to the row, e.g. what it replaced
     volume_id: int | None = None  # from a CBL file: keep this volume ...
     issue_id: int | None = None  # ... and this issue, instead of matching by name
-    series_mark: str = ""  # "2nd series", when the list says so
+    series_mark: str = ""  # "Vol. 2" or "2nd series", when the list says so
+
+    @property
+    def label(self) -> str:
+        """The series as the list names it: "Damage Control Vol. 2"."""
+        return f"{self.series} {self.series_mark}".strip()
 
 
 @dataclass

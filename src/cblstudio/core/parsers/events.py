@@ -61,6 +61,7 @@ def expand_events(result: ImportResult, fetch: Callable[[str], str],
                 if line.kind == "issue":
                     lines.append(ParsedLine(line.text, "issue", series=line.series, year=line.year,
                                             numbers=list(line.numbers), issue_year=line.issue_year,
+                                            series_mark=line.series_mark,
                                             note=f"from {card.text}"))
         for pl in result.lists:
             if card in pl.lines:

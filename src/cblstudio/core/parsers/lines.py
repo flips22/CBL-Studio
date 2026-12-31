@@ -85,8 +85,10 @@ def classify(raw: str, hint: str = "text") -> ParsedLine:
         last = years[-1]
         year = int(last.group(1))
         title = (title[: last.start()] + title[last.end():]).strip()
-    title, _vol = strip_volume(title)
+    title, vol = strip_volume(title)
     title, series_mark = strip_series_mark(title)
+    if vol and vol > 1 and not series_mark:  # a first volume is usually written without its number
+        series_mark = f"Vol. {vol}"
 
     numbers = expand_issue_spec(spec)
     if not numbers:

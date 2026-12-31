@@ -41,8 +41,8 @@ from ..core.learned import LearnedDB
 from ..core.listedits import TOP, apply_edits, list_key, move_row, row_id
 from ..core.localcv import LocalCV
 from ..core.matcher import (
-    MISS, OK, REVIEW, Candidate, GroupMatch, ListMatch, Matcher, apply_to_series, date_label, fits_window,
-    month_label, review_order, row_window, suggest_year_range, year_range_window,
+    MISS, OK, REVIEW, Candidate, GroupMatch, ListMatch, Matcher, apply_to_rows, apply_to_series, date_label, fits_window,
+    month_label, review_order, row_window, same_series_rows, suggest_year_range, volume_span, year_range_window,
 )
 from ..core.models import ImportResult
 from ..core.parsers import CBLError, FetchError, parse_cbls, parse_html, parse_text, parse_url
@@ -110,6 +110,9 @@ def _match_all(settings: Settings, lists: list, years, source: str = "") -> list
     try:
         matcher = Matcher(cv, learned, settings.matching)
 
+        def find_volume(group: GroupMatch, volume_id: int) -> Candidate | None:
+            return next(iter(matcher.search(group, str(volume_id), years)), None)
+
         def match_added(text: str) -> ListMatch:
             return matcher.match_list(ParsedList("added", lines=replacement_lines(text, note="added")), years)
 
@@ -118,10 +121,11 @@ def _match_all(settings: Settings, lists: list, years, source: str = "") -> list
             # Lines you replaced before (a TPB swapped for its issues) are swapped again first.
             lm = matcher.match_list(apply_replacements(pl, learned), years)
             lm.key, lm.parsed = list_key(source, pl), pl
-            # Then your saved edits to this list: rows you deleted, lines you added.
+            # Then your saved edits to this list: rows you deleted, lines you added,
+            # volumes you picked for only some rows.
             edits = learned.list_edits(lm.key)
             if edits:
-                lm.saved_edits, lm.skipped_edits = apply_edits(lm, edits, match_added)
+                lm.saved_edits, lm.skipped_edits = apply_edits(lm, edits, match_added, find_volume)
             out.append(lm)
         return out
     finally:
@@ -189,6 +193,23 @@ def _save_edit(settings: Settings, lm: ListMatch, kind: str, row: str, text: str
     learned = LearnedDB(settings.learned_path)
     try:
         learned.add_list_edit(lm.key, kind, row, text, list_name=lm.title)
+    finally:
+        learned.close()
+
+
+def _save_picks(settings: Settings, lm: ListMatch, idxs: list[int], volume_id: int, partial: bool) -> None:
+    """Save a pick made for only some rows with the list, so it comes back with it. A pick for
+    the whole series is remembered by name instead, and is only saved here for the rows that
+    already have a saved pick, which would otherwise win over it next time."""
+    if not lm.key or not idxs:
+        return
+    learned = LearnedDB(settings.learned_path)
+    try:
+        rids = [row_id(lm, i) for i in idxs]
+        if not partial:
+            had = {r.rpartition("|")[0] for kind, r, _ in learned.list_edits(lm.key) if kind == "match"}
+            rids = [r for r in rids if r.rpartition("|")[0] in had]
+        learned.add_list_picks(lm.key, rids, volume_id, list_name=lm.title)
     finally:
         learned.close()
 
@@ -289,7 +310,7 @@ def _search(settings: Settings, group: GroupMatch, query: str, years) -> list[Ca
 
 
 def _pasted(r) -> str:
-    return f"{r.entry.series}{f' ({r.entry.year})' if r.entry.year else ''} #{r.entry.number}"
+    return f"{r.entry.label}{f' ({r.entry.year})' if r.entry.year else ''} #{r.entry.number}"
 
 
 COLORS = {"ok": "#1f8a4c", "review": "#d08a00", "miss": "#c0352b", "line": "#c5cad6", "select": "#2a45c9"}
@@ -584,9 +605,12 @@ def run(settings: Settings, native: bool = False, host: str = "127.0.0.1", port:
             if not quiet or problems:
                 kind = "reading order" if state.get("timeline") else "event"
                 saved = f" ({pages.hits} from saved copies)" if pages.hits else ""
-                ui.notify(f"Added {added:,} issues from {events} {kind}{'s' if events != 1 else ''}{saved}"
-                          + (f"; {len(problems)} couldn't be read: " + "; ".join(problems[:3]) if problems else "")
-                          + ". Match to continue.", type="warning" if problems else "positive", multi_line=True)
+                # show_parsed has just replaced the button that started this, and a message can't be
+                # sent from a deleted element: send it from one that stays.
+                with dialogs_home:
+                    ui.notify(f"Added {added:,} issues from {events} {kind}{'s' if events != 1 else ''}{saved}"
+                              + (f"; {len(problems)} couldn't be read: " + "; ".join(problems[:3]) if problems else "")
+                              + ". Match to continue.", type="warning" if problems else "positive", multi_line=True)
 
         def merge_dialog(result: ImportResult):
             """Name the merged list, then put the ticked lists together."""
@@ -1193,7 +1217,7 @@ def run(settings: Settings, native: bool = False, host: str = "127.0.0.1", port:
             saved = _edit_count(settings, lm)
             with dialogs_home, ui.dialog().props("no-backdrop-dismiss") as dialog, ui.card().classes("w-[34rem] max-w-full gap-3"):
                 ui.label("Forget your edits to this list?").classes("text-lg font-semibold")
-                ui.label(f"The {saved} saved edit(s) (deleted, added and moved rows) are removed and the list is "
+                ui.label(f"The {saved} saved edit(s) (deleted, added and moved rows, and volumes picked for only some rows) are removed and the list is "
                          "matched again as the page has it. Picks you remembered stay, and so do replacements "
                          "(each has its own Forget replacement button).") \
                     .classes("text-sm")
@@ -1322,10 +1346,6 @@ def run(settings: Settings, native: bool = False, host: str = "127.0.0.1", port:
                              + ("  (deleted)" if row.deleted else "")).classes("text-lg font-semibold grow")
                     ui.button(icon="close", on_click=dialog.close).props("flat round dense") \
                         .tooltip("Close (Esc)")
-                if len(group.numbers) > 1:
-                    ui.label(f"Your choice applies to the {len(group.numbers)} issues of {group.series} in this "
-                             "group that the volume has. Any it doesn't have stay open for another pick.") \
-                        .classes("text-sm text-gray-500")
 
                 # ---- where this row sits in the reading order ----
                 ui.label("Nearby in the reading order").classes("text-sm font-semibold mt-1")
@@ -1355,19 +1375,86 @@ def run(settings: Settings, native: bool = False, host: str = "127.0.0.1", port:
                     ui.label("No confirmed neighbors or year range, so there is no date window to compare against.") \
                         .classes("text-sm text-gray-500")
 
-                def use(c: Candidate):
-                    target, more = apply_to_series(lm, group, c)
-                    if target is None:
-                        ui.notify(f"{c.volume.name} ({c.volume.start_year}) has none of these issue numbers.",
-                                  type="warning")
+                # ---- which rows a pick applies to ----
+                series_rows, usual = same_series_rows(lm, group)
+                scope = rows_table = None
+
+                def chosen_rows() -> list[int]:
+                    if scope is None or scope.value == "usual":
+                        return usual
+                    if scope.value == "one":
+                        return [row_index]
+                    return sorted(r["idx"] for r in rows_table.selected) if rows_table else usual
+
+                def is_partial() -> bool:
+                    return set(chosen_rows()) != set(usual)
+
+                def scope_changed():
+                    partial = is_partial()
+                    remember_pick.visible = not partial  # it would teach the name one of its volumes
+                    partial_note.visible = partial
+
+                def build_rows_table():
+                    nonlocal rows_table
+                    if rows_table is not None:
                         return
+                    data = []
+                    for i in series_rows:
+                        r, c = lm.rows[i], lm.rows[i].group.chosen
+                        pasted = _pasted(r) + (f" ({r.entry.issue_year})" if r.entry.issue_year else "")
+                        data.append({
+                            "idx": i, "row": i + 1,
+                            "pasted": pasted + (f", {r.entry.note}" if r.entry.note else ""),
+                            "match": (f"{c.volume.name} ({c.volume.start_year}) #{r.issue.number}"
+                                      + ("" if r.status == OK else "  (unconfirmed)")) if c and r.issue else "No match",
+                            "date": date_label(r.issue.cover_date) if r.issue else "",
+                        })
+                    with rows_box:
+                        rows_table = ui.table(
+                            columns=[{"name": n, "label": label, "field": n, "align": "left"} for n, label in
+                                     (("row", "Row"), ("pasted", "In the list"), ("match", "Matched to now"),
+                                      ("date", "Cover date"))],
+                            rows=data, row_key="idx", selection="multiple", pagination=0,
+                            on_select=lambda _: scope_changed()) \
+                            .classes("w-full").props("dense flat bordered virtual-scroll hide-bottom") \
+                            .style("max-height: 16rem")
+                        rows_table.selected = [d for d in data if d["idx"] in set(usual)]
+
+                def change_scope():
+                    if scope.value == "choose":
+                        build_rows_table()
+                    rows_box.visible = scope.value == "choose"
+                    scope_changed()
+
+                def use(c: Candidate):
+                    idxs, partial = chosen_rows(), is_partial()
+                    if not idxs:
+                        ui.notify("Tick the rows this volume is for first", type="warning")
+                        return
+                    vol = f"{c.volume.name} ({c.volume.start_year})"
+                    covered = [i for i in idxs if lm.rows[i].entry.number in c.issues]
+                    if not covered:
+                        ui.notify(f"{vol} has none of these issue numbers.", type="warning")
+                        return
+                    if partial:
+                        apply_to_rows(lm, idxs, c)
+                        _save_picks(settings, lm, covered, c.volume.id, partial=True)
+                        msg = f"Matched {len(covered)} row(s) of {group.series} to {vol}"
+                        if left := len(idxs) - len(covered):
+                            msg += f". {left} row(s) you chose aren't in that volume and keep their match"
+                        ui.notify(msg + (". Saved with this list." if lm.key else "."), multi_line=True)
+                        refresh(lm, box, row_index)
+                        dialog.close()
+                        return
+                    target, more = apply_to_series(lm, group, c)
+                    _save_picks(settings, lm, covered, c.volume.id, partial=False)
                     if remember_pick.value:
                         learned = LearnedDB(settings.learned_path)
-                        learned.add(group.series, group.year, c.volume.id, c.volume.name, c.volume.start_year, "user")
+                        learned.add(group.label, group.year, c.volume.id, c.volume.name, c.volume.start_year, "user")
                         learned.close()
                     moved = len(target.member_idxs)
                     left = len(group.member_idxs) if target is not group else 0
-                    msg = f"Matched {moved} row(s) of {group.series} to {c.volume.name} ({c.volume.start_year})"
+                    msg = f"Matched {moved} row(s) of {group.series} to {vol}"
                     if more:
                         msg += f", plus {more} more row(s) of the same series elsewhere in the list"
                     if left:
@@ -1391,6 +1478,7 @@ def run(settings: Settings, native: bool = False, host: str = "127.0.0.1", port:
                             ui.element("div").classes("cover-thumb")
                         with ui.column().classes("gap-1 grow min-w-0"):
                             ui.label(f"{v.name} ({v.start_year}) · {v.publisher} · {v.issue_count} issues"
+                                     + (f" · {span}" if (span := volume_span(cand)) else "")
                                      + ("  · current pick" if chosen else "")).classes("font-medium")
                             with ui.row().classes("gap-1 flex-wrap"):
                                 for n in group.numbers:
@@ -1434,7 +1522,7 @@ def run(settings: Settings, native: bool = False, host: str = "127.0.0.1", port:
                     if not new or norm_issue(new) == norm_issue(row.entry.number):
                         ui.notify("Type a different issue number first", type="warning")
                         return
-                    line = f"{row.entry.series}{f' ({row.entry.year})' if row.entry.year else ''} #{new}"
+                    line = f"{row.entry.label}{f' ({row.entry.year})' if row.entry.year else ''} #{new}"
                     lines = replacement_lines(line, note=f"was #{row.entry.number}")
                     if not lines:
                         ui.notify(f"“{new}” isn't an issue number I can read", type="warning")
@@ -1543,6 +1631,20 @@ def run(settings: Settings, native: bool = False, host: str = "127.0.0.1", port:
                 if is_collection:
                     ui.timer(0.1, fill_from_description, once=True)
 
+                # ---- which rows the pick is for: above the search and the volumes ----
+                if len(series_rows) > 1:
+                    options = {"one": "Only this row", "choose": "Choose rows"}
+                    if len(usual) > 1:
+                        options = {"usual": f"{len(usual)} rows of {group.label}", **options}
+                    with ui.row().classes("w-full items-center gap-3"):
+                        ui.label("Apply my pick to").classes("text-sm font-semibold")
+                        scope = ui.toggle(options, value=next(iter(options)), on_change=change_scope) \
+                            .props("no-caps dense unelevated padding='2px 12px'")
+                    rows_box = ui.column().classes("w-full")
+                    rows_box.visible = False
+                    ui.label("Rows you leave out keep the match they have, and so do rows whose issue "
+                             "the volume doesn't have.").classes("text-xs text-gray-500")
+
                 # ---- search, for when none of the candidates is right ----
                 ui.label("Not the right volume? Search").classes("text-sm font-semibold mt-2")
                 with ui.row().classes("w-full items-center no-wrap gap-2"):
@@ -1592,9 +1694,12 @@ def run(settings: Settings, native: bool = False, host: str = "127.0.0.1", port:
                     shown.append(group.chosen)  # always show what the row is matched to now
                 # ---- whether "Use this" teaches the matcher: right above the volumes it applies to ----
                 remember_pick = ui.checkbox(
-                    f"Remember the volume I pick for “{group.series}"
+                    f"Remember the volume I pick for “{group.label}"
                     f"{f' ({group.year})' if group.year else ''}” in future lists", value=True) \
                     .classes("text-sm mt-2").tooltip("Unticked, your pick only applies to this list")
+                partial_note = ui.label("A pick for only some of the rows is saved with this list, not for "
+                                        "other lists.").classes("text-xs text-gray-500")
+                partial_note.visible = False
                 ui.label(f"Candidate volumes ({len(shown)} of {len(ordered)}), "
                          "those whose dates fit first, then the closest").classes("text-sm font-semibold mt-2")
                 if not group.candidates:

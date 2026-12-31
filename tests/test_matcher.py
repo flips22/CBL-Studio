@@ -456,3 +456,32 @@ def test_year_gap_uses_cover_or_store_year():
     i = CVIssue(1, 1, "1", "2020-01-01", store_date="2019-11-20")
     assert i.year_gap(2019) == 0 and i.year_gap(2020) == 0 and i.year_gap(2022) == 2
     assert CVIssue(2, 1, "1", None).year_gap(2020) is None
+
+
+def test_volume_numbers_keep_rows_apart(matcher, learned):
+    # Damage Control #4 and Damage Control Vol. 2 #4 in one list: two volumes, both from 1989.
+    from cblstudio.core.matcher import apply_to_series, same_series_rows
+    text = "Twin Series #3\nTwin Series Vol. 2 #1 - #3"
+    lm = matcher.match_list(_one(text))
+    first, second = lm.rows[0].group, lm.rows[1].group
+    assert (first.label, second.label) == ("Twin Series", "Twin Series Vol. 2")
+    assert same_series_rows(lm, second) == ([0, 1, 2, 3], [1, 2, 3])
+    before = lm.rows[0].issue.id
+    apply_to_series(lm, second, next(c for c in second.candidates if c.volume.id == 6002))
+    assert lm.rows[0].issue.id == before and lm.rows[0].status == REVIEW
+
+    # A pick is remembered for the name it was made for, not for the other one.
+    learned.add(first.label, None, 6001)
+    rows = matcher.match_list(_one(text)).rows
+    assert [(r.status, r.group.chosen.learned_hits) for r in rows] == [(OK, 1)] + [(REVIEW, 0)] * 3
+    learned.add(second.label, None, 6002)
+    rows = matcher.match_list(_one(text)).rows
+    assert [(r.status, r.issue.volume_id) for r in rows] == [(OK, 6001)] + [(OK, 6002)] * 3
+    # On its own, "Vol. 3" still uses what was picked for the plain name.
+    assert matcher.match_list(_one("Twin Series Vol. 3 #1")).rows[0].issue.volume_id == 6001
+
+
+def test_volume_span(matcher):
+    from cblstudio.core.matcher import volume_span
+    c = next(c for c in matcher.match_list(_one("Twin Series #1")).groups[0].candidates if c.volume.id == 6001)
+    assert volume_span(c) == "Jan 2011 – Mar 2011"

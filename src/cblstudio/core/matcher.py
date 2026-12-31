@@ -84,9 +84,16 @@ class GroupMatch:
     # Each issue's own year, when the site states it ("(2024)" on Comic Book Reading Orders).
     issue_years: dict[str, int] = field(default_factory=dict)
     auto_split: bool = False  # made by splitting a run across renamed volumes; needs review
-    series_mark: str = ""  # "2nd series", when the list says so
+    series_mark: str = ""  # "Vol. 2" or "2nd series", when the list says so
+    # The list has this name with other marks too ("Damage Control" and "Damage Control Vol. 2").
+    mixed: bool = False
     pinned: int | None = None  # the volume a CBL file already gave these rows
     pinned_complete: bool = False  # ... and it has every one of their issues (by id or number)
+
+    @property
+    def label(self) -> str:
+        """The series as the list names it: "Damage Control Vol. 2"."""
+        return f"{self.series} {self.series_mark}".strip()
 
 
 @dataclass
@@ -255,7 +262,7 @@ class ListMatch:
         if rest:
             target = GroupMatch(group.series, group.year, _unique_numbers(self.rows, covered),
                                 candidates=[cand] + others, status=OK, chosen=cand, member_idxs=covered,
-                                series_mark=group.series_mark)
+                                series_mark=group.series_mark, mixed=group.mixed)
             group.member_idxs = rest
             group.numbers = _unique_numbers(self.rows, rest)
             if group.chosen is cand or (group.chosen and group.chosen.volume.id == cand.volume.id):
@@ -302,6 +309,50 @@ def apply_to_series(lm: ListMatch, group: GroupMatch, cand: Candidate) -> tuple[
         if moved is not None:
             more += sum(1 for i in moved.member_idxs if lm.rows[i].status == OK) - (before if moved is other else 0)
     return target, more
+
+
+def same_series_rows(lm: ListMatch, group: GroupMatch) -> tuple[list[int], list[int]]:
+    """For the review screen: (every row with this series name, whatever its year or "Vol. 2",
+    and the ones a pick covers unless you choose otherwise, as apply_to_series does)."""
+    name = norm_name(group.series)
+    names: dict[str, bool] = {}
+    rows, usual = [], []
+    for i, r in enumerate(lm.rows):
+        g = r.group
+        if g.series not in names:
+            names[g.series] = norm_name(g.series) == name
+        if not names[g.series] or (r.deleted and g is not group):
+            continue
+        rows.append(i)
+        if g is group or (g.status != OK and _same_series(g, group)):
+            usual.append(i)
+    return rows, usual
+
+
+def apply_to_rows(lm: ListMatch, idxs: list[int], cand: Candidate) -> list[int]:
+    """Confirm `cand` for just these rows, confirmed before or not.
+
+    Every other row keeps the match it has, and so does a row in `idxs` whose issue number
+    the volume doesn't have. Returns the rows that were matched.
+    """
+    picked = sorted({i for i in idxs if lm.rows[i].entry.number in cand.issues})
+    by_group: dict[int, list[int]] = {}
+    for i in picked:
+        by_group.setdefault(id(lm.rows[i].group), []).append(i)
+    for take in by_group.values():
+        group = lm.rows[take[0]].group
+        if len(take) < len(group.member_idxs):  # part of a group: give those rows their own
+            part = GroupMatch(group.series, group.year, _unique_numbers(lm.rows, take),
+                              candidates=group.candidates, member_idxs=take,
+                              series_mark=group.series_mark, mixed=group.mixed,
+                              issue_years={lm.rows[i].entry.number: lm.rows[i].entry.issue_year
+                                           for i in take if lm.rows[i].entry.issue_year})
+            group.member_idxs = [i for i in group.member_idxs if i not in take]
+            group.numbers = _unique_numbers(lm.rows, group.member_idxs)
+            lm.groups.insert(lm.groups.index(group) + 1, part)
+            group = part
+        lm.apply_choice(group, cand)
+    return picked
 
 
 def _unique_numbers(rows: list[RowMatch], idxs: list[int]) -> list[str]:
@@ -360,6 +411,7 @@ class Matcher:
         self.cv = cv
         self.learned = learned
         self.s = settings or MatchSettings()
+        self._mixed: set[str] = set()  # names the current list has with more than one mark
 
     # ---------- public ----------
 
@@ -367,6 +419,10 @@ class Matcher:
                    exclude_source: str | None = None) -> ListMatch:
         entries = plist.entries
         members: dict[tuple, list[int]] = {}
+        marks: dict[str, set[str]] = {}
+        for e in entries:
+            marks.setdefault(norm_name(e.series), set()).add(e.series_mark)
+        self._mixed = {name for name, m in marks.items() if len(m) > 1}
         for idx, e in enumerate(entries):
             members.setdefault((norm_name(e.series), e.year, e.volume_id, e.series_mark), []).append(idx)
 
@@ -450,14 +506,14 @@ class Matcher:
                 g.status = REVIEW
                 g.chosen.far_from_neighbors = True
                 g.chosen.reasons.append("dates are years away from the issues around it")
-        used = {(norm_name(g.series), g.chosen.volume.id) for g in groups if g.status == OK and g.chosen}
+        used = {(norm_name(g.series), g.series_mark, g.chosen.volume.id) for g in groups if g.status == OK and g.chosen}
         anchors = confident_anchors()
         for g in groups:
             if g.status == OK:
                 continue
             windows = {i: _window(i, anchors) for i in g.member_idxs}
             for c in g.candidates:
-                if (norm_name(g.series), c.volume.id) in used and not (g.issue_years and c.dates_off):
+                if (norm_name(g.series), g.series_mark, c.volume.id) in used and not (g.issue_years and c.dates_off):
                     c.score += WEIGHTS["continuity"]
                     c.reasons.append("used elsewhere in this list")
                 checked = inside = 0
@@ -517,7 +573,7 @@ class Matcher:
             vols = {v.id: v for v in found[:limit]}
         if not vols:
             return []
-        learned = self.learned.lookup(group.series, group.year) if self.learned else {}
+        learned = self._learned_for(group)
         issues = self.cv.issues_for_volumes(list(vols))
         cands = []
         for vid, vol in vols.items():
@@ -532,9 +588,21 @@ class Matcher:
         cand = next(c for c in group.candidates if c.volume.id == volume_id)
         group.chosen, group.status = cand, OK
         if self.learned and remember_as:
-            self.learned.add(group.series, group.year, volume_id, cand.volume.name, cand.volume.start_year, remember_as)
+            self.learned.add(group.label, group.year, volume_id, cand.volume.name, cand.volume.start_year, remember_as)
 
     # ---------- internals ----------
+
+    def _learned_for(self, g: GroupMatch, exclude_source: str | None = None) -> dict[int, int]:
+        """Volumes learned for a group's name. A pick for "Damage Control Vol. 2" is remembered
+        under that name. Without one, the plain name's matches count too, but not your own
+        picks for it when the list has both: those are for the other rows."""
+        if not self.learned:
+            return {}
+        if not g.series_mark:
+            return self.learned.lookup(g.series, g.year, exclude_source)
+        hits = self.learned.lookup(g.label, g.year, exclude_source)
+        hidden = tuple(s for s in (exclude_source, "user" if g.mixed else None) if s)
+        return hits or self.learned.lookup(g.series, g.year, hidden)
 
     def _build_group(self, entries: list[IssueRef], idxs: list[int], year_range, exclude_source) -> GroupMatch:
         first = entries[idxs[0]]
@@ -544,7 +612,7 @@ class Matcher:
                 numbers.append(entries[i].number)
         g = GroupMatch(first.series, first.year, numbers, member_idxs=list(idxs),
                        issue_years={entries[i].number: entries[i].issue_year for i in idxs if entries[i].issue_year},
-                       series_mark=first.series_mark)
+                       series_mark=first.series_mark, mixed=norm_name(first.series) in self._mixed)
         g.candidates = self._candidates(g, year_range, exclude_source)
         pinned = {entries[i].volume_id for i in idxs}
         if len(pinned) == 1 and (vid := pinned.pop()):
@@ -568,7 +636,7 @@ class Matcher:
         g.pinned_complete = all((e.issue_id in ids) or (e.number in cand.issues) for e in entries)
 
     def _candidates(self, g: GroupMatch, year_range, exclude_source) -> list[Candidate]:
-        learned = self.learned.lookup(g.series, g.year, exclude_source) if self.learned else {}
+        learned = self._learned_for(g, exclude_source)
         vols = {v.id: v for v in self.cv.find_volumes(g.series)}
         missing = [vid for vid in learned if vid not in vols]
         vols.update(self.cv.volumes(missing))
@@ -764,7 +832,7 @@ class Matcher:
                      if v.id not in pool and _plausible_start(v.start_year, top, year_range)
                      and v.publisher not in self.s.publisher_blacklist and v.id not in self.s.series_blacklist]
             if extra:
-                learned = self.learned.lookup(g.series, g.year, exclude_source) if self.learned else {}
+                learned = self._learned_for(g, exclude_source)
                 issues = self.cv.issues_for_volumes([v.id for v in extra])
                 for v in extra:
                     imap = {norm_issue(i.number): i for i in issues.get(v.id, [])}
@@ -819,7 +887,7 @@ class Matcher:
         idxs = [i for i in g.member_idxs if entries[i].number in nums]
         piece = GroupMatch(g.series, g.year, list(nums), member_idxs=idxs, auto_split=auto,
                            issue_years={n: y for n, y in g.issue_years.items() if n in nums},
-                           series_mark=g.series_mark)
+                           series_mark=g.series_mark, mixed=g.mixed)
         seen: set[int] = set()
         cands = []
         for c in list(extra) + g.candidates:
@@ -945,6 +1013,16 @@ def month_label(month: int | None) -> str:
 
 def date_label(cover_date: str | None) -> str:
     return month_label(_month(cover_date))
+
+
+def volume_span(c: Candidate) -> str:
+    """When a volume came out, "Dec 1989 – Feb 1990": tells apart volumes with the same name
+    and start year."""
+    months = [m for i in c.issues.values() if (m := _month(i.cover_date)) is not None]
+    if not months:
+        return ""
+    first, last = month_label(min(months)), month_label(max(months))
+    return first if first == last else f"{first} – {last}"
 
 
 def row_window(lm: ListMatch, i: int) -> tuple[int, int] | None:

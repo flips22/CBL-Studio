@@ -209,6 +209,9 @@ year (its cover or release year), not the series' start year: it decides between
 volumes of the same name (the same year scores higher than a year off), lines with
 the same name dated years apart are matched separately ("Thanos #1 (2003)" and
 "Thanos Vol. 4 #1 (2024)"), and the year range is filled in from those years.
+A "Vol. 2" in a name also keeps its rows apart from the ones without it ("Damage
+Control #4" and "Damage Control Vol. 2 #4"), on any site and in pasted text.
+ComicVine doesn't number volumes, so the number doesn't pick the volume.
 Reading Orders (readingorders.com) builds its page in the browser, so the issues
 are read from the data the page carries rather than its text: every issue in order
 (Essential and Optional alike, as under "All Issues"), with its release year used
@@ -325,6 +328,13 @@ there, and show "(replaces ...)" in the grid; date checks don't flag them.
 Tick "Remember" and that line is swapped automatically in future lists; the
 remembered swaps appear, and can be deleted, under "Learned matches".
 
+**Which rows a pick changes.** When a list has a series more than once, "Apply my
+pick to" in the review dialog says which rows a volume is for: the series' rows that
+aren't confirmed yet (the usual choice), only this row, or the rows you tick, confirmed
+ones too. The other rows keep the match they have. A pick for only some rows is saved
+with that list, not remembered for the name. Each volume shows when it came out
+("Dec 1989 – Feb 1990"), as two can share a name and a start year.
+
 **Learned matches.** A volume you pick in review is remembered for that pasted
 name unless you untick "Remember the volume I pick for ..." in the dialog (then
 the pick only applies to the current list). The "Learned matches" button lists
@@ -375,7 +385,7 @@ at the top, and a number past the end puts it last. Its match moves with it. In 
 list sorted by date, a moved row keeps its new place when you sort back to the
 list's own order.
 
-These edits (moves too) are saved in learned.db and come back whenever you match the same
+These edits (moves and picks for only some rows too) are saved in learned.db and come back whenever you match the same
 list again, after closing the app too. A list is recognized by its page address
 (for pasted text and saved HTML files, by its issues), its part and its title.
 Edits are replayed in the order you made them; one whose row isn't in the list any

@@ -9,6 +9,7 @@ learned.db in the order you made them and replayed after the list is matched aga
     add     <row> <text>   match `text` and put the rows after <row> ("" = the top)
     sort    "" <how>       sort by "cover" or "publish" date, or back to the list's order
     move    <row> <after>  move the row to just after row <after> ("" = the top)
+    match   <row> <volume> use this ComicVine volume for the row (a pick for only some rows)
 
 A row is named by its series, start year, issue number and which occurrence of that
 issue it is, so the names stay the same when the list is matched again. An edit
@@ -22,7 +23,7 @@ from collections import Counter
 from typing import Callable
 from urllib.parse import urlsplit, urlunsplit
 
-from .matcher import ListMatch
+from .matcher import Candidate, GroupMatch, ListMatch, apply_to_rows
 from .models import ParsedList
 from .normalize import norm_name
 
@@ -111,13 +112,16 @@ def move_row(lm: ListMatch, idx: int, position: int) -> tuple[int, str, str]:
 
 
 def apply_edits(lm: ListMatch, edits: list[tuple[str, str, str]],
-                match_lines: Callable[[str], ListMatch]) -> tuple[int, int]:
+                match_lines: Callable[[str], ListMatch],
+                find_volume: Callable[[GroupMatch, int], Candidate | None] = lambda g, v: None) -> tuple[int, int]:
     """Replay saved edits (kind, row, text) on a freshly matched list.
 
-    `match_lines` matches the text of an added line. Returns (applied, skipped).
+    `match_lines` matches the text of an added line; `find_volume` looks up a picked volume
+    that isn't among a row's candidates. Returns (applied, skipped).
     """
     applied = skipped = 0
-    for kind, rid, text in edits:
+    picks: list[int] = []  # rows of one pick, saved row by row: applied together, as they were made
+    for n, (kind, rid, text) in enumerate(edits):
         if kind == "add":
             if rid == TOP:
                 pos = 0
@@ -151,6 +155,20 @@ def apply_edits(lm: ListMatch, edits: list[tuple[str, str, str]],
                 skipped += 1
                 continue
             applied += 1
+        elif kind == "match":
+            at = find_row(lm, rid)
+            if at is None:
+                skipped += 1
+            else:
+                picks.append(at)
+            following = edits[n + 1] if n + 1 < len(edits) else ("", "", "")
+            if picks and (following[0], following[2]) != (kind, text):
+                group, vid = lm.rows[picks[0]].group, int(text)
+                cand = next((c for c in group.candidates if c.volume.id == vid), None) or find_volume(group, vid)
+                done = len(apply_to_rows(lm, picks, cand)) if cand else 0
+                applied += done
+                skipped += len(picks) - done
+                picks = []
         elif kind == "sort":
             lm.sort_rows(text)
             applied += 1

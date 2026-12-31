@@ -489,3 +489,11 @@ def test_comics_back_issues_other_columns():
 def test_series_that_only_contain_the_word_keep_their_name():
     result = parse_text("DC Special Series #21\nWeb of Spider-Man #1")
     assert [l.series for l in result.lists[0].lines] == ["DC Special Series", "Web of Spider-Man"]
+
+
+def test_volume_number_is_kept_as_a_mark():
+    from cblstudio.core.parsers.lines import classify
+    got = [(l.series, l.series_mark, l.year) for l in map(classify, (
+        "Damage Control #4", "Damage Control Vol. 1 #4", "Damage Control Vol. 2 #4", "Thor v3 (2007) #1"))]
+    assert got == [("Damage Control", "", None), ("Damage Control", "", None),
+                   ("Damage Control", "Vol. 2", None), ("Thor", "Vol. 3", 2007)]

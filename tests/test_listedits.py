@@ -148,3 +148,42 @@ def test_a_move_whose_anchor_is_gone_changes_nothing(matcher):
     edits = [("move", row_id(lm, 0), "fantastic four|2023|99|0")]
     assert apply_edits(lm, edits, lambda t: None) == (0, 1)
     assert [r.entry.number for r in lm.rows] == ["28", "29", "28", "30"]
+
+
+def test_a_pick_for_some_rows_comes_back(matcher, learned):
+    from cblstudio.core.matcher import OK, apply_to_rows, same_series_rows
+
+    text = "Twin Series #3\nTwin Series #1 - #3\nFantastic Four (2023) #28"
+    lm = matcher.match_list(_pl(text))
+    g = lm.rows[0].group
+    assert same_series_rows(lm, g) == ([0, 1, 2, 3], [0, 1, 2, 3])
+    cand = {c.volume.id: c for c in g.candidates}
+    assert apply_to_rows(lm, [0, 1, 2, 3], cand[6002]) == [0, 1, 2, 3]
+    assert apply_to_rows(lm, [0], cand[6001]) == [0]  # one #3 of the two, though all are confirmed
+
+    def volumes(m):
+        return [r.issue.volume_id for r in m.rows]
+
+    assert volumes(lm) == [6001, 6002, 6002, 6002, 145912]
+    assert [r.status for r in lm.rows] == [OK] * 5
+    assert sorted(i for grp in lm.groups for i in grp.member_idxs) == [0, 1, 2, 3, 4]
+
+    # Saved row by row, and replayed on a fresh match; a volume that isn't found is skipped.
+    learned.add_list_picks("k", [row_id(lm, i) for i in (1, 2, 3)], 6002)
+    learned.add_list_picks("k", [row_id(lm, 0)], 6001)
+    learned.add_list_picks("k", [row_id(lm, 4)], 999)
+    learned.add_list_picks("k", ["gone|0|1|0"], 6001)
+    fresh = matcher.match_list(_pl(text))
+    assert apply_edits(fresh, learned.list_edits("k"), _added(matcher)) == (4, 2)
+    assert volumes(fresh) == volumes(lm)
+    assert fresh.rows[1].group is fresh.rows[3].group  # picked together, still one group
+
+
+def test_rows_the_picked_volume_lacks_keep_their_match(matcher):
+    from cblstudio.core.matcher import apply_to_rows
+
+    lm = matcher.match_list(_pl("Fantastic Four #29 - #30\nFantastic Four #1"), (2025, 2026))
+    relaunch = next(c for c in lm.rows[2].group.candidates if c.volume.id == 170000)
+    before = [r.issue.id for r in lm.rows]
+    assert apply_to_rows(lm, [0, 1, 2], relaunch) == [2]
+    assert [r.issue.id for r in lm.rows] == [*before[:2], relaunch.issues["1"].id]

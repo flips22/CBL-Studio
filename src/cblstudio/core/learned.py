@@ -79,11 +79,11 @@ class LearnedDB:
         )
         self.db.commit()
 
-    def lookup(self, name: str, year: int | None = None, exclude_source: str | None = None) -> dict[int, int]:
+    def lookup(self, name: str, year: int | None = None, exclude_source: str | tuple[str, ...] | None = None) -> dict[int, int]:
         """Volume IDs learned for this name -> number of sources that used it.
 
         With a year, only aliases whose year is within one year (or unknown) count.
-        `exclude_source` hides one source, so the benchmark can test a list
+        `exclude_source` hides one source (or several), so the benchmark can test a list
         without peeking at its own answers.
         """
         sql = "SELECT volume_id, COUNT(DISTINCT source) FROM alias WHERE norm = ?"
@@ -92,8 +92,9 @@ class LearnedDB:
             sql += " AND (year = 0 OR year BETWEEN ? AND ?)"
             args += [year - 1, year + 1]
         if exclude_source:
-            sql += " AND source != ?"
-            args.append(exclude_source)
+            hidden = (exclude_source,) if isinstance(exclude_source, str) else exclude_source
+            sql += f" AND source NOT IN ({','.join('?' * len(hidden))})"
+            args += hidden
         sql += " GROUP BY volume_id"
         return dict(self.db.execute(sql, args).fetchall())
 
@@ -195,6 +196,14 @@ class LearnedDB:
         self.db.execute(
             "INSERT INTO list_edit (list_key, list_name, kind, row, text, added) VALUES (?,?,?,?,?,?)",
             (key, list_name, kind, row, text, datetime.now().isoformat(timespec="seconds")))
+        self.db.commit()
+
+    def add_list_picks(self, key: str, rows: list[str], volume_id: int, list_name: str = "") -> None:
+        """Save the volume you picked for some of a list's rows (one "match" edit each)."""
+        now = datetime.now().isoformat(timespec="seconds")
+        self.db.executemany(
+            "INSERT INTO list_edit (list_key, list_name, kind, row, text, added) VALUES (?,?,?,?,?,?)",
+            [(key, list_name, "match", row, str(volume_id), now) for row in rows])
         self.db.commit()
 
     def list_edits(self, key: str) -> list[tuple[str, str, str]]:
